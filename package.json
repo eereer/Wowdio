@@ -1,0 +1,25 @@
+{
+  "name": "wowdio",
+  "version": "1.0.0",
+  "description": "Cross-browser Wavelet-style parametric audio equalizer with built-in searchable AutoEq IEM & headphone database.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync-db": "tsx scripts/sync-autoeq.ts",
+    "generate-icons": "tsx scripts/generate-icons.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build:chrome": "tsx scripts/build-extension.ts chrome",
+    "build:firefox": "tsx scripts/build-extension.ts firefox",
+    "build": "tsx scripts/build-extension.ts all"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  }
+}

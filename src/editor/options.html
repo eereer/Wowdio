@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Wowdio — Parametric EQ Editor</title>
+    <link rel="stylesheet" href="./options.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <button type="button" id="ed-power-btn" class="icon-toggle" aria-pressed="true" title="Master Power">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M10 3v6" />
+              <path d="M5.6 5.6a6.2 6.2 0 1 0 8.8 0" />
+            </svg>
+          </button>
+          <span class="brand-name">Wowdio</span>
+          <span class="divider"></span>
+          <span class="active-profile-name" id="ed-profile-name">Flat</span>
+          <span class="badge" id="ed-auto-badge" hidden>Auto</span>
+          <span class="badge badge-muted" id="ed-modified-badge" hidden>Modified</span>
+        </div>
+
+        <div class="topbar-actions">
+          <span class="clip-pill" id="ed-clip-pill" hidden>
+            <span class="clip-dot"></span> Clipping
+          </span>
+
+          <div class="preamp-pill" id="ed-preamp-pill" tabindex="0">
+            <span class="preamp-dot"></span>
+            <span class="preamp-label">Auto-Preamp</span>
+            <span class="preamp-value" id="ed-preamp-value">0.0 dB</span>
+          </div>
+
+          <div class="topbar-volume">
+            <span class="vol-label">Vol</span>
+            <input type="range" id="ed-volume" min="0" max="150" step="1" value="100" />
+            <span class="vol-num" id="ed-volume-val">100%</span>
+          </div>
+
+          <button type="button" id="ed-bypass-btn" class="btn-toggle" aria-pressed="false" title="Volume-matched A/B Bypass">
+            A/B Bypass
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- Section 1: Interactive Curve & Live Spectrum -->
+        <section class="panel eq-panel">
+          <div class="panel-bar">
+            <div class="panel-title">Parametric EQ</div>
+            <div class="panel-actions">
+              <button type="button" id="btn-add-band" class="btn-subtle">+ Band</button>
+              <button type="button" id="btn-save-custom" class="btn-subtle" hidden>Save Copy</button>
+              <button type="button" id="btn-reset-eq" class="btn-subtle">Reset</button>
+            </div>
+          </div>
+
+          <div class="graph-wrap" id="graph-wrap">
+            <canvas id="eq-canvas" class="eq-canvas"></canvas>
+
+            <!-- Hover/Drag Readout Tooltip (hidden at rest) -->
+            <div class="node-tooltip" id="node-tooltip" hidden>
+              <span class="tt-type" id="tt-type">PK</span>
+              <span class="tt-val" id="tt-freq">1.00 kHz</span>
+              <span class="tt-val" id="tt-gain">+0.0 dB</span>
+              <span class="tt-val" id="tt-q">Q 1.41</span>
+            </div>
+
+            <!-- Selected node inline bar (only visible while a node is selected) -->
+            <div class="node-bar" id="node-bar" hidden>
+              <select id="nb-type" aria-label="Filter type">
+                <option value="peaking">Peaking (PK)</option>
+                <option value="lowshelf">Low Shelf (LSC)</option>
+                <option value="highshelf">High Shelf (HSC)</option>
+              </select>
+              <label class="nb-field">
+                <span>Hz</span>
+                <input type="number" id="nb-freq" min="20" max="20000" step="1" />
+              </label>
+              <label class="nb-field">
+                <span>dB</span>
+                <input type="number" id="nb-gain" min="-24" max="24" step="0.1" />
+              </label>
+              <label class="nb-field">
+                <span>Q</span>
+                <input type="number" id="nb-q" min="0.1" max="18" step="0.05" />
+              </label>
+              <button type="button" id="nb-toggle" class="btn-subtle">On</button>
+              <button type="button" id="nb-delete" class="btn-subtle btn-danger">Delete</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Lower Two-Column Grid: Section 2 (DSP Rack) & Section 3 (Library / Import / Rules) -->
+        <div class="lower-grid">
+          <!-- Section 2: Collapsible DSP Rack -->
+          <section class="panel dsp-panel">
+            <div class="panel-bar">
+              <div class="panel-title">DSP Modules</div>
+            </div>
+
+            <div class="dsp-rack">
+              <!-- BS2B Crossfeed -->
+              <article class="dsp-card" id="card-crossfeed">
+                <div class="dsp-card-header">
+                  <div class="dsp-card-title">
+                    <span>BS2B Crossfeed</span>
+                    <span class="dsp-sub">Binaural headphone staging</span>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="dsp-crossfeed-on" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+                <div class="dsp-card-body">
+                  <div class="control-row">
+                    <span>Profile</span>
+                    <div class="seg-group" id="cf-preset-group">
+                      <button type="button" data-preset="default" class="seg-btn">Default</button>
+                      <button type="button" data-preset="cmoy" class="seg-btn">Chu Moy</button>
+                      <button type="button" data-preset="jmeier" class="seg-btn">Jan Meier</button>
+                    </div>
+                  </div>
+                  <div class="control-row">
+                    <span>Feed Level</span>
+                    <input type="range" id="cf-feed" min="3" max="12" step="0.5" value="4.5" />
+                    <span class="ctrl-val" id="cf-feed-val">4.5 dB</span>
+                  </div>
+                  <div class="control-row">
+                    <span>Cutoff</span>
+                    <input type="range" id="cf-cutoff" min="500" max="1000" step="10" value="700" />
+                    <span class="ctrl-val" id="cf-cutoff-val">700 Hz</span>
+                  </div>
+                </div>
+              </article>
+
+              <!-- ISO 226 Equal-Loudness -->
+              <article class="dsp-card" id="card-loudness">
+                <div class="dsp-card-header">
+                  <div class="dsp-card-title">
+                    <span>Equal-Loudness</span>
+                    <span class="dsp-sub">ISO 226 low-volume compensation</span>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="dsp-loudness-on" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+                <div class="dsp-card-body">
+                  <div class="control-row">
+                    <span>Strength</span>
+                    <input type="range" id="loudness-strength" min="0" max="100" step="5" value="75" />
+                    <span class="ctrl-val" id="loudness-strength-val">75%</span>
+                  </div>
+                  <div class="dsp-hint" id="loudness-live-hint">Active when volume is below 100%.</div>
+                </div>
+              </article>
+
+              <!-- Night Mode -->
+              <article class="dsp-card" id="card-night">
+                <div class="dsp-card-header">
+                  <div class="dsp-card-title">
+                    <span>Night Mode</span>
+                    <span class="dsp-sub">Dialogue normalizer & compression</span>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="dsp-night-on" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+                <div class="dsp-card-body">
+                  <div class="control-row">
+                    <span>Intensity</span>
+                    <input type="range" id="night-strength" min="10" max="100" step="5" value="65" />
+                    <span class="ctrl-val" id="night-strength-val">65%</span>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Channel Balance & Mono -->
+              <article class="dsp-card" id="card-balance">
+                <div class="dsp-card-header">
+                  <div class="dsp-card-title">
+                    <span>Channel Balance & Mono</span>
+                    <span class="dsp-sub">L/R trim and mono summing</span>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="dsp-balance-on" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+                <div class="dsp-card-body">
+                  <div class="control-row">
+                    <span>Pan</span>
+                    <input type="range" id="bal-pan" min="-100" max="100" step="1" value="0" />
+                    <span class="ctrl-val" id="bal-pan-val">C</span>
+                  </div>
+                  <div class="control-row">
+                    <span>Left Gain</span>
+                    <input type="range" id="bal-left" min="0" max="100" step="1" value="100" />
+                    <span class="ctrl-val" id="bal-left-val">100%</span>
+                  </div>
+                  <div class="control-row">
+                    <span>Right Gain</span>
+                    <input type="range" id="bal-right" min="0" max="100" step="1" value="100" />
+                    <span class="ctrl-val" id="bal-right-val">100%</span>
+                  </div>
+                  <div class="control-row">
+                    <span>Mono Downmix</span>
+                    <label class="switch switch-sm">
+                      <input type="checkbox" id="bal-mono" />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Safety Limiter -->
+              <article class="dsp-card" id="card-limiter">
+                <div class="dsp-card-header">
+                  <div class="dsp-card-title">
+                    <span>Safety Limiter</span>
+                    <span class="dsp-sub">Brickwall 0 dBFS peak protection</span>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="dsp-limiter-on" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+                <div class="dsp-card-body">
+                  <div class="control-row">
+                    <span>Ceiling</span>
+                    <input type="range" id="lim-thresh" min="-6" max="-0.1" step="0.1" value="-0.5" />
+                    <span class="ctrl-val" id="lim-thresh-val">-0.5 dB</span>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- Section 3: IEM Library, Custom Import & Automation Rules -->
+          <section class="panel library-panel">
+            <div class="panel-bar">
+              <div class="tab-strip" role="tablist">
+                <button type="button" class="tab-btn is-active" data-tab="library" role="tab">IEM Library</button>
+                <button type="button" class="tab-btn" data-tab="import" role="tab">Custom & Import</button>
+                <button type="button" class="tab-btn" data-tab="rules" role="tab">Automation Rules</button>
+              </div>
+              <span class="lib-count" id="lib-count"></span>
+            </div>
+
+            <!-- Tab A: IEM Library -->
+            <div class="tab-pane" id="pane-library">
+              <div class="lib-toolbar">
+                <input
+                  type="text"
+                  id="lib-search"
+                  class="text-input"
+                  placeholder="Filter by model or measurement source…"
+                  autocomplete="off"
+                />
+                <div class="filter-chips" id="lib-cat-chips">
+                  <button type="button" class="chip is-active" data-cat="all">All</button>
+                  <button type="button" class="chip" data-cat="iem">IEM</button>
+                  <button type="button" class="chip" data-cat="over-ear">Over-Ear</button>
+                  <button type="button" class="chip" data-cat="tws">TWS</button>
+                  <button type="button" class="chip" data-cat="fav">★ Pinned</button>
+                </div>
+              </div>
+              <div class="lib-list" id="lib-list"></div>
+            </div>
+
+            <!-- Tab B: Custom Import & Backup -->
+            <div class="tab-pane" id="pane-import" hidden>
+              <div class="import-block">
+                <div class="field-row">
+                  <input type="text" id="imp-name" class="text-input" placeholder="Profile name (e.g. My Custom IEM)" />
+                  <select id="imp-type" class="select-input">
+                    <option value="iem">IEM</option>
+                    <option value="over-ear">Over-Ear</option>
+                    <option value="tws">TWS</option>
+                  </select>
+                </div>
+                <textarea
+                  id="imp-text"
+                  class="code-area"
+                  rows="7"
+                  placeholder="Paste EqualizerAPO ParametricEQ.txt from autoeq.app or squig.link&#10;Preamp: -4.5 dB&#10;Filter 1: ON LSC Fc 105 Hz Gain 3.2 dB Q 0.71&#10;Filter 2: ON PK Fc 2800 Hz Gain -2.1 dB Q 1.80"
+                ></textarea>
+                <div class="import-footer">
+                  <span class="imp-status" id="imp-status">Paste EqualizerAPO text to preview</span>
+                  <div class="btn-row">
+                    <button type="button" id="btn-copy-apo" class="btn-subtle">Copy Active .txt</button>
+                    <button type="button" id="btn-import-apo" class="btn-primary">Import Profile</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="backup-block">
+                <div class="backup-title">Backup & Portability (JSON)</div>
+                <div class="btn-row">
+                  <button type="button" id="btn-export-json" class="btn-subtle">Export JSON</button>
+                  <label class="btn-subtle file-label">
+                    Import JSON
+                    <input type="file" id="input-import-json" accept="application/json,.json" hidden />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab C: Automation Rules -->
+            <div class="tab-pane" id="pane-rules" hidden>
+              <div class="rules-section">
+                <div class="rules-heading">Per-Site URL Rules</div>
+                <div class="rule-form">
+                  <input type="text" id="site-pattern" class="text-input" placeholder="e.g. youtube.com or open.spotify.com" />
+                  <select id="site-profile" class="select-input"></select>
+                  <button type="button" id="btn-add-site-rule" class="btn-primary">Add</button>
+                </div>
+                <div class="rules-list" id="site-rules-list"></div>
+              </div>
+
+              <div class="rules-section">
+                <div class="rules-heading-row">
+                  <span class="rules-heading">Output Device Auto-Switch</span>
+                  <button type="button" id="btn-refresh-devices" class="btn-subtle">Scan Devices</button>
+                </div>
+                <div class="device-status" id="device-status">Listening for audio output changes…</div>
+                <div class="rule-form">
+                  <input
+                    type="text"
+                    id="device-match"
+                    class="text-input"
+                    list="detected-devices"
+                    placeholder="Output device name (e.g. AirPods Pro)"
+                  />
+                  <datalist id="detected-devices"></datalist>
+                  <select id="device-profile" class="select-input"></select>
+                  <button type="button" id="btn-add-device-rule" class="btn-primary">Add</button>
+                </div>
+                <div class="rules-list" id="device-rules-list"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="./options.ts"></script>
+  </body>
+</html>
