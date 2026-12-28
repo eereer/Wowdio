@@ -1,4 +1,10 @@
-export type FilterType = 'peaking' | 'lowshelf' | 'highshelf';
+export type FilterType = 'peaking' | 'lowshelf' | 'highshelf' | 'lowpass' | 'highpass';
+
+export type EqMode = 'parametric' | 'graphic';
+
+export const GRAPHIC_BAND_FREQUENCIES = [
+  31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000,
+] as const;
 
 export interface EqFilter {
   id: string;
@@ -11,20 +17,39 @@ export interface EqFilter {
 
 export type DeviceCategory = 'iem' | 'over-ear' | 'tws';
 
+export type ReverbSpace = 'room' | 'hall' | 'cathedral' | 'plate' | 'dreamy';
+
+export interface AutoEqIndexEntry {
+  id: string;
+  name: string;
+  type: DeviceCategory;
+  source: string;
+  /** Relative folder path inside AutoEq results/, e.g. "oratory1990/in-ear/Truthear Hexa" */
+  path: string;
+}
+
 export interface EqProfile {
   id: string;
   name: string;
   type: DeviceCategory;
   source: string;
-  preamp: number; // Recommended preamp in dB (<= 0); Auto-Preamp recomputes dynamically too
+  preamp: number;
   filters: EqFilter[];
+  eqMode?: EqMode;
+  graphicGains?: number[];
+  /** Optional FX preset hints (e.g., Slowed + Reverb utility preset) */
+  fxPreset?: {
+    timePitch?: Partial<TimePitchSettings>;
+    reverb?: Partial<ReverbSettings>;
+    nightMode?: Partial<NightModeSettings>;
+  };
   isCustom?: boolean;
   isBuiltin?: boolean;
+  isUtility?: boolean;
 }
 
-/** Compact JSON format stored in autoeq-db.json and starter-iems.json */
 export interface CompactAutoEqFilter {
-  t: 'PK' | 'LSC' | 'HSC';
+  t: 'PK' | 'LSC' | 'HSC' | 'LP' | 'HP';
   f: number;
   g: number;
   q: number;
@@ -35,8 +60,32 @@ export interface CompactAutoEqEntry {
   name: string;
   type: DeviceCategory;
   source: string;
+  path?: string;
   preamp: number;
   filters: CompactAutoEqFilter[];
+  isUtility?: boolean;
+  fxPreset?: EqProfile['fxPreset'];
+}
+
+export interface TimePitchSettings {
+  enabled: boolean;
+  /** Playback speed: 0.25 to 2.0 (0.05 steps) */
+  speed: number;
+  /** Tape/Vinyl link: when true, preservesPitch = false and pitch worklet bypassed */
+  tapeLink: boolean;
+  /** Independent pitch shift in semitones: -12 to +12 (0.5 steps); bypassed at 0 */
+  pitchSemitones: number;
+}
+
+export interface ReverbSettings {
+  enabled: boolean;
+  space: ReverbSpace;
+  /** Wet mix percentage: 0 to 100 */
+  mix: number;
+  /** Decay time in seconds: 0.4 to 6.0 */
+  decaySec: number;
+  /** Low-pass damping cutoff in Hz: 1000 to 16000 */
+  toneHz: number;
 }
 
 export type CrossfeedPreset = 'default' | 'cmoy' | 'jmeier';
@@ -44,38 +93,38 @@ export type CrossfeedPreset = 'default' | 'cmoy' | 'jmeier';
 export interface CrossfeedSettings {
   enabled: boolean;
   preset: CrossfeedPreset;
-  /** Feed level in dB (e.g. 4.5 to 9.5) */
-  feedDb: number;
-  /** Low-pass cutoff frequency in Hz (e.g. 650 to 700) */
+  /** Depth 0.0 to 1.0 (maps to BS2B feed attenuation) */
+  depth: number;
+  /** Low-pass cutoff Hz (500 - 1000) */
   cutoffHz: number;
 }
 
 export interface LoudnessSettings {
   enabled: boolean;
-  /** Strength multiplier (0.0 to 1.0) for ISO 226 compensation at low volume */
+  /** Strength multiplier: 0.0 to 1.0 */
   strength: number;
 }
 
 export interface NightModeSettings {
   enabled: boolean;
-  /** Compression intensity (0.0 to 1.0) */
+  /** Compression & dialogue presence intensity: 0.0 to 1.0 */
   strength: number;
 }
 
 export interface BalanceSettings {
   enabled: boolean;
-  /** -1.0 (full left) to +1.0 (full right), 0 = center */
+  /** -1.0 (left) to +1.0 (right) */
   pan: number;
-  /** Independent left trim in dB (-12 to 0) */
+  /** Independent left linear gain: 0.0 to 1.0 */
   leftGain: number;
-  /** Independent right trim in dB (-12 to 0) */
+  /** Independent right linear gain: 0.0 to 1.0 */
   rightGain: number;
   mono: boolean;
 }
 
 export interface LimiterSettings {
   enabled: boolean;
-  /** Threshold in dBFS (-6 to -0.1) */
+  /** Threshold in dBFS (-6.0 to -0.1) */
   thresholdDb: number;
 }
 
@@ -83,8 +132,13 @@ export interface DspSettings {
   masterEnabled: boolean;
   bypass: boolean;
   autoPreamp: boolean;
-  /** Volume percentage: 0 to 150 (100 = unity 0 dB) */
+  eqMode: EqMode;
+  /** 10-band ISO octave gains (-15 to +15 dB) */
+  graphicGains: number[];
+  /** Master volume percentage: 0 to 150 */
   volume: number;
+  timePitch: TimePitchSettings;
+  reverb: ReverbSettings;
   crossfeed: CrossfeedSettings;
   loudness: LoudnessSettings;
   nightMode: NightModeSettings;
@@ -100,20 +154,39 @@ export interface ClipEvent {
 }
 
 export interface AutoEqParseResult {
+  format: 'parametric' | 'graphic' | 'unknown';
   preamp: number;
   filters: EqFilter[];
+  graphicGains?: number[];
   warnings: string[];
 }
+
+export const DEFAULT_GRAPHIC_GAINS: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 export const DEFAULT_DSP_SETTINGS: DspSettings = {
   masterEnabled: true,
   bypass: false,
   autoPreamp: true,
+  eqMode: 'parametric',
+  graphicGains: [...DEFAULT_GRAPHIC_GAINS],
   volume: 100,
+  timePitch: {
+    enabled: false,
+    speed: 1.0,
+    tapeLink: false,
+    pitchSemitones: 0,
+  },
+  reverb: {
+    enabled: false,
+    space: 'hall',
+    mix: 25,
+    decaySec: 1.8,
+    toneHz: 6500,
+  },
   crossfeed: {
     enabled: false,
     preset: 'default',
-    feedDb: 4.5,
+    depth: 0.5,
     cutoffHz: 700,
   },
   loudness: {
@@ -137,6 +210,20 @@ export const DEFAULT_DSP_SETTINGS: DspSettings = {
   },
 };
 
+export function graphicGainsToFilters(gains: readonly number[]): EqFilter[] {
+  return GRAPHIC_BAND_FREQUENCIES.map((freq, idx) => {
+    const g = gains[idx] ?? 0;
+    return {
+      id: `geq-${freq}`,
+      enabled: Math.abs(g) > 0.01,
+      type: 'peaking',
+      frequency: freq,
+      gain: Math.max(-15, Math.min(15, g)),
+      q: 1.41,
+    };
+  });
+}
+
 export function expandCompactEntry(entry: CompactAutoEqEntry): EqProfile {
   return {
     id: entry.id,
@@ -145,10 +232,21 @@ export function expandCompactEntry(entry: CompactAutoEqEntry): EqProfile {
     source: entry.source,
     preamp: entry.preamp,
     isBuiltin: true,
+    isUtility: entry.isUtility,
+    fxPreset: entry.fxPreset,
     filters: entry.filters.map((flt, idx) => ({
       id: `f-${idx + 1}`,
       enabled: true,
-      type: flt.t === 'LSC' ? 'lowshelf' : flt.t === 'HSC' ? 'highshelf' : 'peaking',
+      type:
+        flt.t === 'LSC'
+          ? 'lowshelf'
+          : flt.t === 'HSC'
+            ? 'highshelf'
+            : flt.t === 'LP'
+              ? 'lowpass'
+              : flt.t === 'HP'
+                ? 'highpass'
+                : 'peaking',
       frequency: flt.f,
       gain: flt.g,
       q: flt.q,

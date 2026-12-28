@@ -1,97 +1,25 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import {
+  AUTOEQ_INDEX_URL,
+  buildParametricEqUrl,
+  parseAutoEqIndexMarkdown,
+  slugifyModel,
+} from '../src/data/index-parser';
 import { parseAutoEqText } from '../src/dsp/autoeq-parser';
 import { computeAutoPreampDb } from '../src/dsp/biquad-math';
-import type { CompactAutoEqEntry, CompactAutoEqFilter, DeviceCategory } from '../src/dsp/types';
+import type {
+  AutoEqIndexEntry,
+  CompactAutoEqEntry,
+  CompactAutoEqFilter,
+} from '../src/dsp/types';
 
-const AUTOEQ_RAW_BASE = 'https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results';
-const INDEX_URL = `${AUTOEQ_RAW_BASE}/INDEX.md`;
-
-interface IndexCandidate {
-  name: string;
-  relDir: string;
-  rawSource: string;
-  sourceLabel: string;
-  priority: number;
-  type: DeviceCategory;
-  isPopular: boolean;
-}
-
-const SOURCE_CONFIG: Record<string, { label: string; priority: number }> = {
-  oratory1990: { label: 'Oratory1990', priority: 1 },
-  crinacle: { label: 'Crinacle', priority: 2 },
-  'Super Review': { label: 'Super* Review', priority: 3 },
-  Rtings: { label: 'RTINGS', priority: 4 },
-};
-
-const TWS_PATTERNS = [
-  /\bairpods\b/i,
-  /\bgalaxy buds/i,
-  /\bwf-\d+/i,
-  /\blinkbuds\b/i,
-  /\btrue wireless\b/i,
-  /\btws\b/i,
-  /\bpixel buds/i,
-  /\bnothing ear/i,
-  /\bpowerbeats/i,
-  /\bbeats (fit|studio|solo) buds?/i,
-  /\bjabra elite/i,
-  /\bfreebuds/i,
-  /\boneplus buds/i,
-  /\bquietcomfort earbuds/i,
-  /\bliberty \d/i,
-  /\bspace a40\b/i,
-  /\bearbuds\b/i,
-  /\bmoondrop space travel\b/i,
-  /\bmoondrop sparks\b/i,
-  /\beah-az\d+/i,
-  /\benco\b/i,
-  /\bbuds\d*\s*(pro|plus|live|fe|air)?\b/i,
-];
-
-const POPULAR_BRANDS = [
-  'Moondrop',
-  'Truthear',
-  '7Hz',
-  'Tangzu',
-  'Letshuoer',
-  'Sennheiser',
-  'Shure',
-  'Apple',
-  'Samsung',
-  'Sony',
-  'Etymotic',
-  'KZ',
-  'Kiwi Ears',
-  'ThieAudio',
-  'Dunu',
-  'FiiO',
-  'Tin HiFi',
-  'Blon',
-  'Final',
-  'Tanchjim',
-  'AFUL',
-  'Simgot',
-  'QKZ',
-  'CCA',
-  'Audio-Technica',
-  'Beyerdynamic',
-  'HiFiMAN',
-  'AKG',
-  'Focal',
-  'Audeze',
-  'Bose',
-  'Koss',
-  'Philips',
-  'Meze',
-  'Campfire',
-  '64 Audio',
-  'Sony WF-',
-  'Nothing Ear',
-  'Google Pixel Buds',
-];
-
+/**
+ * Curated starter pack targets — all fetched directly from jaakkopasanen/AutoEq
+ * (never hallucinated). Utility presets are purely functional non-headphone curves.
+ */
 const STARTER_TARGETS: Array<{ query: string; displayName?: string }> = [
+  // Popular IEMs
   { query: 'Moondrop Chu 2', displayName: 'Moondrop Chu II' },
   { query: 'Moondrop Blessing 3' },
   { query: 'Truthear Hexa' },
@@ -101,92 +29,82 @@ const STARTER_TARGETS: Array<{ query: string; displayName?: string }> = [
   { query: 'Shuoer S12', displayName: 'Letshuoer S12' },
   { query: 'Sennheiser IE 200' },
   { query: 'Shure SE215' },
+  // Popular Over-Ears
+  { query: 'Sennheiser HD 600' },
+  { query: 'Sennheiser HD 650' },
+  { query: 'Sony WH-1000XM4' },
+  { query: 'Sony WH-1000XM5' },
+  // Popular TWS
   { query: 'Apple AirPods Pro 2 (ANC mode)', displayName: 'Apple AirPods Pro 2' },
   { query: 'Samsung Galaxy Buds2 Pro' },
 ];
 
-function slugify(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
+export const BUILTIN_UTILITY_PRESETS: CompactAutoEqEntry[] = [
+  {
+    id: 'flat',
+    name: 'Flat',
+    type: 'iem',
+    source: 'Utility',
+    preamp: 0,
+    isUtility: true,
+    filters: [],
+  },
+  {
+    id: 'vocal-clarity',
+    name: 'Vocal Clarity',
+    type: 'iem',
+    source: 'Utility',
+    preamp: -3.4,
+    isUtility: true,
+    filters: [
+      { t: 'HP', f: 75, g: 0, q: 0.71 },
+      { t: 'LSC', f: 160, g: -2.0, q: 0.71 },
+      { t: 'PK', f: 2400, g: 3.2, q: 1.0 },
+      { t: 'PK', f: 4800, g: 1.5, q: 1.5 },
+    ],
+  },
+  {
+    id: 'late-night-cinema',
+    name: 'Late-Night Cinema',
+    type: 'over-ear',
+    source: 'Utility',
+    preamp: -2.6,
+    isUtility: true,
+    filters: [
+      { t: 'LSC', f: 70, g: -4.0, q: 0.71 },
+      { t: 'PK', f: 2200, g: 2.5, q: 0.9 },
+      { t: 'HSC', f: 9000, g: -1.5, q: 0.71 },
+    ],
+    fxPreset: {
+      nightMode: { enabled: true, strength: 0.75 },
+    },
+  },
+  {
+    id: 'slowed-reverb',
+    name: 'Slowed + Reverb',
+    type: 'over-ear',
+    source: 'Utility',
+    preamp: -2.6,
+    isUtility: true,
+    filters: [
+      { t: 'LSC', f: 105, g: 2.5, q: 0.71 },
+      { t: 'HSC', f: 8500, g: -1.8, q: 0.71 },
+    ],
+    fxPreset: {
+      timePitch: { enabled: true, speed: 0.85, tapeLink: true, pitchSemitones: 0 },
+      reverb: { enabled: true, space: 'dreamy', mix: 38, decaySec: 3.4, toneHz: 4800 },
+    },
+  },
+];
 
-function classifyDevice(name: string, relDir: string): DeviceCategory {
-  const lowerDir = relDir.toLowerCase();
-  if (lowerDir.includes('over-ear') || lowerDir.includes('on-ear')) {
-    return 'over-ear';
-  }
-  if (TWS_PATTERNS.some((rx) => rx.test(name))) {
-    return 'tws';
-  }
-  return 'iem';
-}
-
-function isPopularName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return POPULAR_BRANDS.some((b) => lower.startsWith(b.toLowerCase()));
-}
-
-function parseIndexMarkdown(md: string): IndexCandidate[] {
-  const candidates: IndexCandidate[] = [];
-  // Line format: - [Name](./source/rig-type/dir) by ...
-  const lineRx = /^-\s+\[(.+?)\]\(\.\/(.+?)\)\s+by\s+/;
-
-  for (const line of md.split(/\r?\n/)) {
-    const match = lineRx.exec(line);
-    if (!match) continue;
-
-    const name = match[1]!.trim();
-    const relDir = match[2]!.trim();
-    const firstSlash = relDir.indexOf('/');
-    if (firstSlash === -1) continue;
-
-    const rawSource = decodeURIComponent(relDir.slice(0, firstSlash));
-    const sourceInfo = SOURCE_CONFIG[rawSource];
-    if (!sourceInfo) continue;
-
-    // Skip overly niche target variants when a default exists
-    if (/\(sample \d+\)/i.test(name)) continue;
-
-    // Prefer 5128 / GRAS / standard measurements over obscure duplicate rigs within crinacle
-    let priority = sourceInfo.priority * 10;
-    if (relDir.includes('5128')) priority += 1;
-    else if (relDir.includes('711')) priority += 2;
-    else if (relDir.includes('GRAS')) priority += 0;
-
-    candidates.push({
-      name,
-      relDir,
-      rawSource,
-      sourceLabel: sourceInfo.label,
-      priority,
-      type: classifyDevice(name, relDir),
-      isPopular: isPopularName(name),
-    });
-  }
-
-  return candidates;
-}
-
-function encodePathSegments(pathStr: string): string {
-  // INDEX.md already URL-encodes spaces etc., decode then cleanly encode each segment
-  return pathStr
-    .split('/')
-    .map((seg) => encodeURIComponent(decodeURIComponent(seg)))
-    .join('/');
-}
-
-async function fetchParametricEq(candidate: IndexCandidate): Promise<CompactAutoEqEntry | null> {
-  const encodedDir = encodePathSegments(candidate.relDir);
-  const dirSegments = candidate.relDir.split('/');
-  const folderName = decodeURIComponent(dirSegments[dirSegments.length - 1] ?? candidate.name);
-  const fileName = encodeURIComponent(`${folderName} ParametricEQ.txt`);
-  const url = `${AUTOEQ_RAW_BASE}/${encodedDir}/${fileName}`;
-
+async function fetchStarterCurve(
+  entry: AutoEqIndexEntry,
+  displayName?: string
+): Promise<CompactAutoEqEntry | null> {
+  const url = buildParametricEqUrl(entry);
   try {
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'Wowdio-AutoEq-Sync/1.0' },
+      headers: { 'User-Agent': 'AutoEQ-Studio-Sync/2.0' },
     });
     if (!res.ok) return null;
 
@@ -194,16 +112,25 @@ async function fetchParametricEq(candidate: IndexCandidate): Promise<CompactAuto
     const parsed = parseAutoEqText(text);
     if (parsed.filters.length === 0) return null;
 
-    const compactFilters: CompactAutoEqFilter[] = parsed.filters
+    const filters: CompactAutoEqFilter[] = parsed.filters
       .filter((f) => f.enabled)
       .map((f) => ({
-        t: f.type === 'lowshelf' ? 'LSC' : f.type === 'highshelf' ? 'HSC' : 'PK',
+        t:
+          f.type === 'lowshelf'
+            ? 'LSC'
+            : f.type === 'highshelf'
+              ? 'HSC'
+              : f.type === 'lowpass'
+                ? 'LP'
+                : f.type === 'highpass'
+                  ? 'HP'
+                  : 'PK',
         f: Math.round(f.frequency * 10) / 10,
         g: Math.round(f.gain * 10) / 10,
         q: Math.round(f.q * 100) / 100,
       }));
 
-    if (compactFilters.length === 0) return null;
+    if (filters.length === 0) return null;
 
     const preamp =
       parsed.preamp < 0
@@ -211,163 +138,119 @@ async function fetchParametricEq(candidate: IndexCandidate): Promise<CompactAuto
         : Math.round(computeAutoPreampDb(parsed.filters) * 10) / 10;
 
     return {
-      id: `${slugify(candidate.name)}-${slugify(candidate.sourceLabel)}`,
-      name: candidate.name,
-      type: candidate.type,
-      source: candidate.sourceLabel,
+      id: entry.id,
+      name: displayName ?? entry.name,
+      type: entry.type,
+      source: entry.source,
+      path: entry.path,
       preamp,
-      filters: compactFilters,
+      filters,
     };
   } catch {
     return null;
   }
 }
 
-async function runPool<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T) => Promise<R>
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let nextIdx = 0;
-
-  async function next(): Promise<void> {
-    while (nextIdx < items.length) {
-      const idx = nextIdx++;
-      results[idx] = await worker(items[idx]!);
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => next());
-  await Promise.all(workers);
-  return results;
-}
-
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  const limitArg = args.find((a) => a.startsWith('--limit='));
-  const maxEntries = limitArg ? Number.parseInt(limitArg.split('=')[1] ?? '320', 10) : 320;
-  const writeStarter = args.includes('--write-starter');
-
-  console.log(`Fetching AutoEq index from ${INDEX_URL}...`);
-  const indexRes = await fetch(INDEX_URL, {
-    headers: { 'User-Agent': 'Wowdio-AutoEq-Sync/1.0' },
-  });
-  if (!indexRes.ok) {
-    throw new Error(`Failed to fetch AutoEq INDEX.md: HTTP ${indexRes.status}`);
-  }
-  const indexMd = await indexRes.text();
-  const allCandidates = parseIndexMarkdown(indexMd);
-  console.log(`Parsed ${allCandidates.length} verified candidates from Oratory1990 / Crinacle / Super* Review / RTINGS.`);
-
-  // Deduplicate by normalized model name, keeping best source priority
-  const bestByName = new Map<string, IndexCandidate>();
-  for (const c of allCandidates) {
-    const key = slugify(c.name);
-    const existing = bestByName.get(key);
-    if (!existing || c.priority < existing.priority) {
-      bestByName.set(key, c);
-    }
-  }
-
-  const deduped = Array.from(bestByName.values());
-
-  // Always include starter pack matches first
-  const selectedKeys = new Set<string>();
-  const selected: IndexCandidate[] = [];
-  const starterDisplayByKey = new Map<string, string>();
-
-  for (const target of STARTER_TARGETS) {
-    const tLower = target.query.toLowerCase();
-    // Exact match first, then prefix/substring match
-    const match =
-      deduped.find((c) => c.name.toLowerCase() === tLower) ??
-      deduped.find((c) => c.name.toLowerCase().startsWith(tLower)) ??
-      deduped.find((c) => c.name.toLowerCase().includes(tLower));
-    if (match) {
-      const key = slugify(match.name);
-      if (!selectedKeys.has(key)) {
-        selectedKeys.add(key);
-        selected.push(match);
-        starterDisplayByKey.set(key, target.displayName ?? match.name);
-      }
-    }
-  }
-
-  // Sort remaining prioritizing IEMs & popular models from top measurement rigs
-  const remaining = deduped
-    .filter((c) => !selectedKeys.has(slugify(c.name)))
-    .sort((a, b) => {
-      // Popular brands first
-      if (a.isPopular !== b.isPopular) return a.isPopular ? -1 : 1;
-      // Prioritize IEMs & TWS, while still keeping generous over-ear representation
-      const typeRank = (t: DeviceCategory) => (t === 'iem' ? 0 : t === 'tws' ? 1 : 2);
-      if (typeRank(a.type) !== typeRank(b.type)) return typeRank(a.type) - typeRank(b.type);
-      if (a.priority !== b.priority) return a.priority - b.priority;
-      return a.name.localeCompare(b.name);
-    });
-
-  // Allocate balanced slots so all 3 categories (IEM, Over-Ear, TWS) are well represented
-  const iems = remaining.filter((c) => c.type === 'iem');
-  const overEars = remaining.filter((c) => c.type === 'over-ear');
-  const tws = remaining.filter((c) => c.type === 'tws');
-
-  const budget = Math.max(0, maxEntries - selected.length);
-  const iemBudget = Math.round(budget * 0.58);
-  const overEarBudget = Math.round(budget * 0.28);
-  const twsBudget = Math.max(0, budget - iemBudget - overEarBudget);
-
-  for (const bucket of [
-    iems.slice(0, iemBudget),
-    overEars.slice(0, overEarBudget),
-    tws.slice(0, twsBudget),
-  ]) {
-    for (const c of bucket) {
-      selected.push(c);
-    }
-  }
-
-  console.log(`Fetching ${selected.length} ParametricEQ.txt profiles concurrently...`);
-  const fetched = await runPool(selected, 16, fetchParametricEq);
-  const validEntries = fetched
-    .filter((entry): entry is CompactAutoEqEntry => entry !== null)
-    .sort((a, b) => a.name.localeCompare(b.name));
-
   const dataDir = resolve(process.cwd(), 'src', 'data');
   mkdirSync(dataDir, { recursive: true });
+  const indexPath = resolve(dataDir, 'autoeq-index.json');
+  const starterPath = resolve(dataDir, 'starter-iems.json');
 
-  const dbPath = resolve(dataDir, 'autoeq-db.json');
-  writeFileSync(dbPath, JSON.stringify(validEntries), 'utf8');
+  console.log(`Fetching AutoEq index from ${AUTOEQ_INDEX_URL}...`);
+  let indexEntries: AutoEqIndexEntry[];
 
-  const counts = {
-    iem: validEntries.filter((e) => e.type === 'iem').length,
-    'over-ear': validEntries.filter((e) => e.type === 'over-ear').length,
-    tws: validEntries.filter((e) => e.type === 'tws').length,
-  };
-  console.log(
-    `Wrote ${validEntries.length} verified profiles to src/data/autoeq-db.json ` +
-      `(IEM: ${counts.iem}, Over-Ear: ${counts['over-ear']}, TWS: ${counts.tws}).`
+  try {
+    const res = await fetch(AUTOEQ_INDEX_URL, {
+      headers: { 'User-Agent': 'AutoEQ-Studio-Sync/2.0' },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const md = await res.text();
+    indexEntries = parseAutoEqIndexMarkdown(md, { onlyPreferredSources: false });
+  } catch (err) {
+    console.warn(
+      `Warning: Unable to fetch AutoEq index online (${err instanceof Error ? err.message : String(err)}).`
+    );
+    if (!existsSync(starterPath)) {
+      writeFileSync(starterPath, JSON.stringify(BUILTIN_UTILITY_PRESETS, null, 2) + '\n', 'utf8');
+    }
+    if (!existsSync(indexPath)) {
+      writeFileSync(indexPath, '[]', 'utf8');
+    }
+    console.log('Preserved offline utility presets (never hallucinated headphone curves).');
+    return;
+  }
+
+  // Match curated starter models and fetch their real verified ParametricEQ.txt curves
+  const matchedStarters: Array<{ entry: AutoEqIndexEntry; displayName?: string }> = [];
+  const seenIds = new Set<string>();
+
+  for (const target of STARTER_TARGETS) {
+    const qLower = target.query.toLowerCase();
+    const match =
+      indexEntries.find((e) => e.name.toLowerCase() === qLower) ??
+      indexEntries.find((e) => e.name.toLowerCase().startsWith(qLower)) ??
+      indexEntries.find((e) => e.name.toLowerCase().includes(qLower));
+
+    if (match && !seenIds.has(match.id)) {
+      seenIds.add(match.id);
+      matchedStarters.push({ entry: match, displayName: target.displayName });
+    }
+  }
+
+  console.log(`Fetching ${matchedStarters.length} verified starter ParametricEQ.txt curves...`);
+  const fetchedStarters = await Promise.all(
+    matchedStarters.map((m) => fetchStarterCurve(m.entry, m.displayName))
+  );
+  const validStarters = fetchedStarters.filter(
+    (item): item is CompactAutoEqEntry => item !== null
   );
 
-  if (writeStarter) {
-    const starterEntries = validEntries
-      .filter((e) => starterDisplayByKey.has(slugify(e.name)))
-      .map((e) => {
-        const displayName = starterDisplayByKey.get(slugify(e.name)) ?? e.name;
-        return { ...e, name: displayName };
-      });
-    const flatEntry: CompactAutoEqEntry = {
-      id: 'flat',
-      name: 'Flat',
-      type: 'iem',
-      source: 'Built-in',
-      preamp: 0,
-      filters: [],
-    };
-    const starterOut = [flatEntry, ...starterEntries];
-    const starterPath = resolve(dataDir, 'starter-iems.json');
-    writeFileSync(starterPath, JSON.stringify(starterOut, null, 2) + '\n', 'utf8');
-    console.log(`Wrote ${starterOut.length} starter profiles to src/data/starter-iems.json.`);
+  // Align display names in index with starter pack friendly names where overridden
+  const displayNameById = new Map(validStarters.map((s) => [s.id, s.name]));
+  const finalIndex = indexEntries.map((entry) => ({
+    ...entry,
+    name: displayNameById.get(entry.id) ?? entry.name,
+  }));
+
+  writeFileSync(indexPath, JSON.stringify(finalIndex), 'utf8');
+
+  // If starter sync succeeded, write utility presets + verified starter headphone profiles
+  let starterOut: CompactAutoEqEntry[];
+  if (validStarters.length > 0) {
+    starterOut = [
+      ...BUILTIN_UTILITY_PRESETS,
+      ...validStarters.sort((a, b) => a.name.localeCompare(b.name)),
+    ];
+  } else if (existsSync(starterPath)) {
+    const existing = JSON.parse(readFileSync(starterPath, 'utf8')) as CompactAutoEqEntry[];
+    starterOut = existing;
+  } else {
+    starterOut = [...BUILTIN_UTILITY_PRESETS];
+  }
+
+  writeFileSync(starterPath, JSON.stringify(starterOut, null, 2) + '\n', 'utf8');
+
+  const counts = {
+    iem: finalIndex.filter((e) => e.type === 'iem').length,
+    'over-ear': finalIndex.filter((e) => e.type === 'over-ear').length,
+    tws: finalIndex.filter((e) => e.type === 'tws').length,
+  };
+  console.log(
+    `✓ Wrote ${finalIndex.length} deduplicated models to src/data/autoeq-index.json ` +
+      `(IEM: ${counts.iem}, Over-Ear: ${counts['over-ear']}, TWS: ${counts.tws}).`
+  );
+  console.log(
+    `✓ Wrote ${starterOut.length} starter & utility profiles to src/data/starter-iems.json ` +
+      `(${validStarters.length} verified AutoEq models + ${BUILTIN_UTILITY_PRESETS.length} utilities).`
+  );
+
+  // Sanity verify unique slugs
+  const uniqueSlugs = new Set(finalIndex.map((e) => slugifyModel(e.id)));
+  if (uniqueSlugs.size !== finalIndex.length) {
+    console.warn(`Note: ${finalIndex.length - uniqueSlugs.size} duplicate IDs detected.`);
   }
 }
 

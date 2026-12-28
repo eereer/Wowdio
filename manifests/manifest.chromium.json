@@ -1,22 +1,24 @@
 {
   "manifest_version": 3,
-  "name": "Wowdio — AutoEq Audio Equalizer",
-  "short_name": "Wowdio",
-  "version": "1.0.0",
-  "description": "Wavelet-style parametric audio equalizer with a built-in AutoEq IEM & headphone database.",
+  "name": "AutoEQ Studio",
+  "short_name": "AutoEQ Studio",
+  "version": "2.0.0",
+  "description": "Wavelet-style AutoEQ headphone & IEM equalizer with Parametric/Graphic EQ, Speed/Pitch, Reverb, and studio DSP.",
   "permissions": [
     "tabCapture",
     "offscreen",
+    "scripting",
     "storage",
-    "tabs",
     "activeTab"
   ],
+  "host_permissions": [
+    "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/*"
+  ],
   "action": {
-    "default_title": "Wowdio Equalizer",
+    "default_title": "AutoEQ Studio",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
-      "32": "icons/icon32.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
@@ -26,12 +28,11 @@
     "open_in_tab": true
   },
   "background": {
-    "service_worker": "background.js",
+    "service_worker": "service_worker.js",
     "type": "module"
   },
   "icons": {
     "16": "icons/icon16.png",
-    "32": "icons/icon32.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   }

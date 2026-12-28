@@ -1,84 +1,94 @@
 import starterRaw from './starter-iems.json';
-import autoeqDbRaw from './autoeq-db.json';
+import bundledIndexRaw from './autoeq-index.json';
 import {
   expandCompactEntry,
+  type AutoEqIndexEntry,
   type CompactAutoEqEntry,
   type DeviceCategory,
   type EqProfile,
 } from '../dsp/types';
 
-const BUILTIN_UTILITY_PROFILES: EqProfile[] = [
-  {
-    id: 'vocal-boost',
-    name: 'Vocal Boost',
-    type: 'iem',
-    source: 'Built-in',
-    preamp: -3.2,
-    isBuiltin: true,
-    filters: [
-      { id: 'vb-1', enabled: true, type: 'lowshelf', frequency: 110, gain: -2.0, q: 0.71 },
-      { id: 'vb-2', enabled: true, type: 'peaking', frequency: 2400, gain: 3.1, q: 1.0 },
-      { id: 'vb-3', enabled: true, type: 'peaking', frequency: 4500, gain: 1.4, q: 1.6 },
-    ],
-  },
-];
-
-let cachedBuiltins: EqProfile[] | null = null;
-
-/**
- * Returns the full merged catalog of built-in profiles (starter pack + full AutoEq DB),
- * deduplicated by ID with starter pack display names taking precedence.
- */
-export function getBuiltinProfiles(): EqProfile[] {
-  if (cachedBuiltins) return cachedBuiltins;
-
-  const byId = new Map<string, EqProfile>();
-
-  for (const entry of starterRaw as CompactAutoEqEntry[]) {
-    byId.set(entry.id, expandCompactEntry(entry));
-  }
-
-  for (const util of BUILTIN_UTILITY_PROFILES) {
-    if (!byId.has(util.id)) {
-      byId.set(util.id, util);
-    }
-  }
-
-  for (const entry of autoeqDbRaw as CompactAutoEqEntry[]) {
-    if (!byId.has(entry.id)) {
-      byId.set(entry.id, expandCompactEntry(entry));
-    }
-  }
-
-  cachedBuiltins = Array.from(byId.values());
-  return cachedBuiltins;
+export interface CatalogItem {
+  id: string;
+  name: string;
+  type: DeviceCategory;
+  source: string;
+  isCustom?: boolean;
+  isUtility?: boolean;
+  isStarter?: boolean;
+  path?: string;
 }
 
-export function getAllProfiles(customProfiles: readonly EqProfile[]): EqProfile[] {
-  const map = new Map<string, EqProfile>();
-  for (const p of customProfiles) {
-    map.set(p.id, { ...p, isCustom: true });
+let cachedStarters: EqProfile[] | null = null;
+
+export function getStarterProfiles(): EqProfile[] {
+  if (!cachedStarters) {
+    cachedStarters = (starterRaw as CompactAutoEqEntry[]).map(expandCompactEntry);
   }
-  for (const p of getBuiltinProfiles()) {
-    if (!map.has(p.id)) {
-      map.set(p.id, p);
-    }
-  }
-  return Array.from(map.values());
+  return cachedStarters;
 }
 
-export function findProfileById(
+export function findStarterOrCustomProfile(
   id: string,
   customProfiles: readonly EqProfile[]
 ): EqProfile | undefined {
   const custom = customProfiles.find((p) => p.id === id);
   if (custom) return custom;
-  return getBuiltinProfiles().find((p) => p.id === id);
+  return getStarterProfiles().find((p) => p.id === id);
 }
 
 /**
- * Fast fuzzy scorer optimized for headphone/IEM names (e.g. "mndrp chu", "zero red", "ie200").
- * Returns a positive score on match or 0 if not matched.
+ * Merges custom profiles, starter/utility presets, and AutoEQ directory entries
+ * into a deduplicated searchable catalog.
+ */
+export function buildCatalog(
+  customProfiles: readonly EqProfile[],
+  indexEntries?: readonly AutoEqIndexEntry[]
+): CatalogItem[] {
+  const byId = new Map<string, CatalogItem>();
+
+  for (const p of customProfiles) {
+    byId.set(p.id, {
+      id: p.id,
+      name: p.name,
+      type: p.type,
+      source: p.source,
+      isCustom: true,
+    });
+  }
+
+  for (const s of starterRaw as CompactAutoEqEntry[]) {
+    if (!byId.has(s.id)) {
+      byId.set(s.id, {
+        id: s.id,
+        name: s.name,
+        type: s.type,
+        source: s.source,
+        isUtility: s.isUtility,
+        isStarter: true,
+        path: s.path,
+      });
+    }
+  }
+
+  const directory = indexEntries ?? (bundledIndexRaw as AutoEqIndexEntry[]);
+  for (const e of directory) {
+    if (!byId.has(e.id)) {
+      byId.set(e.id, {
+        id: e.id,
+        name: e.name,
+        type: e.type,
+        source: e.source,
+        path: e.path,
+      });
+    }
+  }
+
+  return Array.from(byId.values());
+}
+
+/**
+ * Fast fuzzy scorer optimized for headphone/IEM names ("chu 2", "zero red", "hd650", "xm5").
  */
 export function fuzzyScore(query: string, candidate: string): number {
   const q = query.trim().toLowerCase();
@@ -86,16 +96,14 @@ export function fuzzyScore(query: string, candidate: string): number {
 
   const target = candidate.toLowerCase();
   if (target === q) return 1000;
-  if (target.startsWith(q)) return 800;
+  if (target.startsWith(q)) return 820;
 
   const directIdx = target.indexOf(q);
   if (directIdx !== -1) {
-    // Word boundary match scores higher
     const boundary = directIdx === 0 || /[\s\-_(:]/.test(target[directIdx - 1] ?? '');
-    return boundary ? 650 - directIdx : 500 - directIdx;
+    return boundary ? 660 - directIdx : 510 - directIdx;
   }
 
-  // Multi-token match (all space-separated tokens must appear in target or subsequence)
   const tokens = q.split(/\s+/).filter(Boolean);
   if (tokens.length > 1) {
     let tokenScore = 0;
@@ -110,7 +118,6 @@ export function fuzzyScore(query: string, candidate: string): number {
     if (tokenScore > 0) return tokenScore;
   }
 
-  // Ordered character subsequence match
   let qi = 0;
   let score = 0;
   let consecutive = 0;
@@ -128,79 +135,80 @@ export function fuzzyScore(query: string, candidate: string): number {
   return qi === q.length ? score : 0;
 }
 
-export interface SearchProfilesOptions {
+export interface SearchCatalogOptions {
   query?: string;
   category?: DeviceCategory | 'all';
   favorites: readonly string[];
   recentIds: readonly string[];
   customProfiles: readonly EqProfile[];
+  indexEntries?: readonly AutoEqIndexEntry[];
   limit?: number;
 }
 
-export interface RankedProfile {
-  profile: EqProfile;
+export interface RankedCatalogItem {
+  item: CatalogItem;
   isFavorite: boolean;
   isRecent: boolean;
   score: number;
 }
 
 /**
- * Searches profiles with Pinned/Favorites always first, followed by Recents (when query empty),
- * then relevance-sorted fuzzy matches.
+ * Searches the AutoEQ catalog with Pinned Favorites always first, then Recents,
+ * then Starter/Utility presets and fuzzy relevance matches.
  */
-export function searchProfiles(options: SearchProfilesOptions): RankedProfile[] {
+export function searchCatalog(options: SearchCatalogOptions): RankedCatalogItem[] {
   const {
     query = '',
     category = 'all',
     favorites,
     recentIds,
     customProfiles,
+    indexEntries,
     limit = 60,
   } = options;
 
   const favSet = new Set(favorites);
   const recentOrder = new Map(recentIds.map((id, idx) => [id, idx]));
-  const all = getAllProfiles(customProfiles);
+  const all = buildCatalog(customProfiles, indexEntries);
   const trimmed = query.trim();
 
-  const ranked: RankedProfile[] = [];
+  const ranked: RankedCatalogItem[] = [];
 
-  for (const profile of all) {
-    if (category !== 'all' && profile.type !== category) continue;
+  for (const item of all) {
+    if (category !== 'all' && item.type !== category) continue;
 
-    const isFavorite = favSet.has(profile.id);
-    const isRecent = recentOrder.has(profile.id);
+    const isFavorite = favSet.has(item.id);
+    const isRecent = recentOrder.has(item.id);
 
     let score = 1;
     if (trimmed) {
-      const nameScore = fuzzyScore(trimmed, profile.name);
-      const sourceScore = fuzzyScore(trimmed, profile.source) * 0.4;
-      const typeScore = fuzzyScore(trimmed, profile.type) * 0.3;
+      const nameScore = fuzzyScore(trimmed, item.name);
+      const sourceScore = fuzzyScore(trimmed, item.source) * 0.4;
+      const typeScore = fuzzyScore(trimmed, item.type) * 0.25;
       score = Math.max(nameScore, sourceScore, typeScore);
       if (score <= 0) continue;
     }
 
-    ranked.push({ profile, isFavorite, isRecent, score });
+    ranked.push({ item, isFavorite, isRecent, score });
   }
 
   ranked.sort((a, b) => {
-    // Favorites always pin to top
     if (a.isFavorite !== b.isFavorite) return a.isFavorite ? -1 : 1;
 
     if (!trimmed) {
-      // Without search query: Flat first (if not fav), then recents, then custom, then starter/alpha
-      if (a.profile.id === 'flat' && !a.isFavorite) return -1;
-      if (b.profile.id === 'flat' && !b.isFavorite) return 1;
+      if (a.item.id === 'flat' && !a.isFavorite) return -1;
+      if (b.item.id === 'flat' && !b.isFavorite) return 1;
       if (a.isRecent !== b.isRecent) return a.isRecent ? -1 : 1;
       if (a.isRecent && b.isRecent) {
-        return (recentOrder.get(a.profile.id) ?? 999) - (recentOrder.get(b.profile.id) ?? 999);
+        return (recentOrder.get(a.item.id) ?? 999) - (recentOrder.get(b.item.id) ?? 999);
       }
-      if (!!a.profile.isCustom !== !!b.profile.isCustom) return a.profile.isCustom ? -1 : 1;
-      return a.profile.name.localeCompare(b.profile.name);
+      if (!!a.item.isCustom !== !!b.item.isCustom) return a.item.isCustom ? -1 : 1;
+      if (!!a.item.isStarter !== !!b.item.isStarter) return a.item.isStarter ? -1 : 1;
+      return a.item.name.localeCompare(b.item.name);
     }
 
     if (b.score !== a.score) return b.score - a.score;
-    return a.profile.name.localeCompare(b.profile.name);
+    return a.item.name.localeCompare(b.item.name);
   });
 
   return ranked.slice(0, limit);

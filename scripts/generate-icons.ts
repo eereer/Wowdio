@@ -3,8 +3,8 @@ import { deflateSync } from 'node:zlib';
 import { resolve } from 'node:path';
 
 /**
- * Minimal zero-dependency PNG generator for crisp extension toolbar icons.
- * Draws a rounded dark tile with a glowing accent EQ curve silhouette.
+ * Generates clean, monochrome SVG and PNG icons (16, 48, 128px) for AutoEQ Studio.
+ * Zero external dependencies — matte dark tile with a crisp monochrome EQ curve mark.
  */
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
@@ -21,9 +21,8 @@ function pngChunk(type: string, data: Buffer): Buffer {
   const len = Buffer.alloc(4);
   len.writeUInt32BE(data.length, 0);
   const typeBuf = Buffer.from(type, 'ascii');
-  const crcInput = Buffer.concat([typeBuf, data]);
   const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
@@ -32,25 +31,21 @@ function encodeRgbaPng(width: number, height: number, rgba: Uint8Array): Buffer 
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
+  ihdr[8] = 8;
+  ihdr[9] = 6;
 
   const stride = width * 4 + 1;
   const raw = Buffer.alloc(stride * height);
   for (let y = 0; y < height; y++) {
-    raw[y * stride] = 0; // filter None
+    raw[y * stride] = 0;
     const srcStart = y * width * 4;
     raw.set(rgba.subarray(srcStart, srcStart + width * 4), y * stride + 1);
   }
 
-  const idat = deflateSync(raw, { level: 9 });
   return Buffer.concat([
     sig,
     pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', idat),
+    pngChunk('IDAT', deflateSync(raw, { level: 9 })),
     pngChunk('IEND', Buffer.alloc(0)),
   ]);
 }
@@ -71,96 +66,67 @@ function sdfRoundedRect(x: number, y: number, halfW: number, halfH: number, r: n
 }
 
 function curveY(nx: number): number {
-  // Normalized x in [-1, 1] -> smooth Wavelet-style EQ curve in [-1, 1]
-  const lowBump = 0.28 * Math.exp(-Math.pow((nx + 0.55) / 0.32, 2));
-  const midDip = -0.22 * Math.exp(-Math.pow((nx - 0.05) / 0.28, 2));
-  const highPeak = 0.34 * Math.exp(-Math.pow((nx - 0.58) / 0.26, 2));
-  return -(lowBump + midDip + highPeak);
+  const lowBump = 0.28 * Math.exp(-Math.pow((nx + 0.52) / 0.30, 2));
+  const midDip = -0.22 * Math.exp(-Math.pow((nx - 0.04) / 0.28, 2));
+  const highLift = 0.32 * Math.exp(-Math.pow((nx - 0.54) / 0.26, 2));
+  return -(lowBump + midDip + highLift);
 }
 
-function renderIcon(size: number): Buffer {
+function renderMonochromePng(size: number): Buffer {
   const rgba = new Uint8Array(size * size * 4);
-  const aa = 1.5 / size;
+  const aa = 1.6 / size;
 
   for (let py = 0; py < size; py++) {
     for (let px = 0; px < size; px++) {
-      // Normalized coords in [-1, 1]
       const nx = ((px + 0.5) / size) * 2 - 1;
       const ny = ((py + 0.5) / size) * 2 - 1;
 
       const dTile = sdfRoundedRect(nx, ny, 0.92, 0.92, 0.36);
       const tileAlpha = 1 - smoothstep(-aa, aa, dTile);
-
       if (tileAlpha <= 0) continue;
 
-      // Background dark neutral gradient (#1c1f26 -> #13161b)
-      const grad = (ny + 1) * 0.5;
-      let r = 28 - grad * 9;
-      let g = 31 - grad * 9;
-      let b = 38 - grad * 11;
+      // Matte charcoal tile (#1c1e22)
+      let lum = 29;
 
-      // Subtle inner border
-      const borderBand = smoothstep(-0.07, -0.02, dTile) * (1 - smoothstep(-0.01, 0.02, dTile));
-      r += borderBand * 22;
-      g += borderBand * 25;
-      b += borderBand * 32;
+      // Crisp subtle hairline border
+      const border = smoothstep(-0.065, -0.02, dTile) * (1 - smoothstep(-0.01, 0.02, dTile));
+      lum += border * 30;
 
-      // Subtle zero-dB baseline
+      // Hairline 0 dB center axis
       if (Math.abs(nx) < 0.72) {
-        const baseDist = Math.abs(ny);
-        const baseAlpha = (1 - smoothstep(0.015, 0.045, baseDist)) * 0.22;
-        r = r * (1 - baseAlpha) + 150 * baseAlpha;
-        g = g * (1 - baseAlpha) + 165 * baseAlpha;
-        b = b * (1 - baseAlpha) + 190 * baseAlpha;
+        const axisAlpha = (1 - smoothstep(0.015, 0.045, Math.abs(ny))) * 0.24;
+        lum = lum * (1 - axisAlpha) + 210 * axisAlpha;
       }
 
-      // Curve stroke + soft fill below curve
-      if (Math.abs(nx) < 0.74) {
+      // Monochrome EQ curve stroke
+      if (Math.abs(nx) < 0.72) {
         const cy = curveY(nx);
-        // Approximate perpendicular distance using numerical slope
         const eps = 0.01;
         const slope = (curveY(nx + eps) - curveY(nx - eps)) / (2 * eps);
         const dist = Math.abs(ny - cy) / Math.hypot(1, slope);
 
-        // Soft fill under curve toward baseline
-        const inFill = ny > cy && ny < 0.55;
-        if (inFill) {
-          const fillFade = Math.max(0, 1 - (ny - cy) / 0.75) * 0.28;
-          r = r * (1 - fillFade) + 79 * fillFade;
-          g = g * (1 - fillFade) + 140 * fillFade;
-          b = b * (1 - fillFade) + 255 * fillFade;
-        }
-
-        // Glow
-        const glow = Math.exp(-dist * 10) * 0.35;
-        r = Math.min(255, r + 79 * glow);
-        g = Math.min(255, g + 140 * glow);
-        b = Math.min(255, b + 255 * glow);
-
-        // Crisp accent line (#5b9bff)
-        const strokeHalf = size <= 16 ? 0.1 : 0.075;
+        const strokeHalf = size <= 16 ? 0.11 : 0.075;
         const lineAlpha = 1 - smoothstep(strokeHalf - aa, strokeHalf + aa, dist);
-        r = r * (1 - lineAlpha) + 106 * lineAlpha;
-        g = g * (1 - lineAlpha) + 166 * lineAlpha;
-        b = b * (1 - lineAlpha) + 255 * lineAlpha;
+        lum = lum * (1 - lineAlpha) + 240 * lineAlpha;
       }
 
-      // Two subtle control dots on the curve (for sizes >= 32)
-      if (size >= 32) {
-        for (const dx of [-0.55, 0.58]) {
+      // Minimal monochrome control points for 48px+
+      if (size >= 48) {
+        for (const dx of [-0.52, 0.04, 0.54]) {
           const dy = curveY(dx);
           const dotDist = Math.hypot(nx - dx, ny - dy);
-          const dotAlpha = 1 - smoothstep(0.08 - aa, 0.08 + aa, dotDist);
-          r = r * (1 - dotAlpha) + 235 * dotAlpha;
-          g = g * (1 - dotAlpha) + 244 * dotAlpha;
-          b = b * (1 - dotAlpha) + 255 * dotAlpha;
+          const ringAlpha = 1 - smoothstep(0.11 - aa, 0.11 + aa, dotDist);
+          const coreAlpha = 1 - smoothstep(0.065 - aa, 0.065 + aa, dotDist);
+          lum = lum * (1 - ringAlpha) + 29 * ringAlpha;
+          lum = lum * (1 - coreAlpha) + 248 * coreAlpha;
         }
       }
 
+      const v = Math.max(0, Math.min(255, Math.round(lum)));
       const idx = (py * size + px) * 4;
-      rgba[idx] = Math.round(r);
-      rgba[idx + 1] = Math.round(g);
-      rgba[idx + 2] = Math.round(b);
+      rgba[idx] = v;
+      rgba[idx + 1] = v;
+      rgba[idx + 2] = v;
       rgba[idx + 3] = Math.round(tileAlpha * 255);
     }
   }
@@ -168,9 +134,20 @@ function renderIcon(size: number): Buffer {
   return encodeRgbaPng(size, size, rgba);
 }
 
+const MONOCHROME_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="#1C1E22" stroke="#363A42" stroke-width="4"/>
+  <line x1="20" y1="64" x2="108" y2="64" stroke="#6B7280" stroke-width="2" stroke-opacity="0.45"/>
+  <path d="M20 64 C32 42, 42 42, 54 64 C66 84, 76 80, 88 52 C96 36, 102 44, 108 54" stroke="#F1F3F5" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="38" cy="48" r="5.5" fill="#F1F3F5" stroke="#1C1E22" stroke-width="3"/>
+  <circle cx="70" cy="75" r="5.5" fill="#F1F3F5" stroke="#1C1E22" stroke-width="3"/>
+  <circle cx="96" cy="46" r="5.5" fill="#F1F3F5" stroke="#1C1E22" stroke-width="3"/>
+</svg>
+`;
+
 const outDir = resolve(process.cwd(), 'public', 'icons');
 mkdirSync(outDir, { recursive: true });
-for (const size of [16, 32, 48, 128]) {
-  writeFileSync(resolve(outDir, `icon${size}.png`), renderIcon(size));
+writeFileSync(resolve(outDir, 'icon.svg'), MONOCHROME_SVG, 'utf8');
+for (const size of [16, 48, 128]) {
+  writeFileSync(resolve(outDir, `icon${size}.png`), renderMonochromePng(size));
 }
-console.log('Generated icons in public/icons (16, 32, 48, 128px).');
+console.log('Generated monochrome SVG + PNG icons in public/icons (16, 48, 128px).');

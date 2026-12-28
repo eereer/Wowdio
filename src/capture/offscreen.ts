@@ -23,7 +23,6 @@ async function startTabCapture(
   await stopTabCapture(tabId);
 
   try {
-    // Chrome MV3 offscreen tabCapture stream acquisition
     const constraints = {
       audio: {
         mandatory: {
@@ -37,12 +36,15 @@ async function startTabCapture(
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
 
     const engine = new AudioEngine(undefined, {
+      workletUrl: chrome.runtime.getURL('pitch-shifter-worklet.js'),
       onClip: (event) => {
-        chrome.runtime.sendMessage({
-          type: 'AUDIO_CLIP_EVENT',
-          tabId,
-          event,
-        } satisfies RuntimeMessage).catch(() => {});
+        chrome.runtime
+          .sendMessage({
+            type: 'AUDIO_CLIP_EVENT',
+            tabId,
+            event,
+          } satisfies RuntimeMessage)
+          .catch(() => {});
       },
     });
 
@@ -54,10 +56,12 @@ async function startTabCapture(
     for (const track of stream.getAudioTracks()) {
       track.addEventListener('ended', () => {
         void stopTabCapture(tabId);
-        chrome.runtime.sendMessage({
-          type: 'AUDIO_CAPTURE_ENDED',
-          tabId,
-        } satisfies RuntimeMessage).catch(() => {});
+        chrome.runtime
+          .sendMessage({
+            type: 'AUDIO_CAPTURE_ENDED',
+            tabId,
+          } satisfies RuntimeMessage)
+          .catch(() => {});
       });
     }
 
@@ -86,8 +90,14 @@ async function stopTabCapture(tabId: number): Promise<void> {
   const entry = capturedTabs.get(tabId);
   if (!entry) return;
   capturedTabs.delete(tabId);
+
+  // Cleanly stop every MediaStreamTrack and close AudioContext
   for (const track of entry.stream.getTracks()) {
-    track.stop();
+    try {
+      track.stop();
+    } catch {
+      // Ignore
+    }
   }
   await entry.engine.dispose(true);
 }
@@ -97,7 +107,6 @@ function syncSpectrumTimer(): void {
     clearInterval(spectrumTimer);
     spectrumTimer = null;
   }
-
   if (!spectrumEnabled) return;
 
   spectrumTimer = setInterval(() => {
@@ -107,39 +116,14 @@ function syncSpectrumTimer(): void {
     if (!entry) return;
 
     const bins = Array.from(entry.engine.getSpectrumData(96));
-    chrome.runtime.sendMessage({
-      type: 'AUDIO_SPECTRUM_FRAME',
-      tabId: entry.tabId,
-      bins,
-    } satisfies RuntimeMessage).catch(() => {});
+    chrome.runtime
+      .sendMessage({
+        type: 'AUDIO_SPECTRUM_FRAME',
+        tabId: entry.tabId,
+        bins,
+      } satisfies RuntimeMessage)
+      .catch(() => {});
   }, 33);
-}
-
-async function reportActiveOutputDevice(): Promise<void> {
-  if (!navigator.mediaDevices?.enumerateDevices) return;
-  try {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    const outputs = devices.filter((d) => d.kind === 'audiooutput' && d.label);
-    const defaultOut =
-      outputs.find((d) => d.deviceId === 'default') ??
-      outputs.find((d) => d.deviceId === 'communications') ??
-      outputs[0];
-
-    if (defaultOut?.label) {
-      chrome.runtime.sendMessage({
-        type: 'REPORT_OUTPUT_DEVICE',
-        deviceLabel: defaultOut.label,
-      } satisfies RuntimeMessage).catch(() => {});
-    }
-  } catch {
-    // Ignore device enumeration errors in restricted contexts
-  }
-}
-
-if (navigator.mediaDevices?.addEventListener) {
-  navigator.mediaDevices.addEventListener('devicechange', () => {
-    void reportActiveOutputDevice();
-  });
 }
 
 chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
@@ -150,10 +134,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResp
       message.filters,
       message.manualPreampDb,
       message.dsp
-    ).then((res) => {
-      void reportActiveOutputDevice();
-      sendResponse(res);
-    });
+    ).then(sendResponse);
     return true;
   }
 

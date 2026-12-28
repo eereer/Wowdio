@@ -6,38 +6,43 @@ import {
   linearToDb,
 } from './biquad-math';
 import {
+  PITCH_SHIFTER_INLINE_SOURCE,
+  PITCH_SHIFTER_PROCESSOR_NAME,
+} from './pitch-shifter-source';
+import { createReverbAudioBuffer } from './reverb-ir';
+import {
   DEFAULT_DSP_SETTINGS,
+  graphicGainsToFilters,
   type ClipEvent,
   type DspSettings,
   type EqFilter,
+  type ReverbSpace,
 } from './types';
 
 export interface AudioEngineOptions {
   fftSize?: number;
+  workletUrl?: string;
   onClip?: (event: ClipEvent) => void;
 }
 
-const RAMP_SECONDS = 0.025; // 25ms click-free transitions
+const SMOOTH_TC = 0.015; // ~15ms smooth parameter & bypass transitions
 const CLIP_THRESHOLD_LINEAR = 0.998; // ~0 dBFS
 
 /**
- * Reusable Web Audio API DSP Engine implementing:
- *  - Auto-Preamp (automatic peak headroom compensation)
- *  - Dynamic Parametric EQ chain (peaking, lowshelf, highshelf)
- *  - Optional BS2B Headphone Crossfeed (zero-overhead bypass when off)
- *  - Optional ISO 226 Equal-Loudness (zero-overhead bypass when off)
- *  - Optional Night Mode / Dialogue Normalizer (zero-overhead bypass when off)
- *  - Optional Channel Balance & Mono Downmix (zero-overhead bypass when off)
- *  - Master Volume (0-150%)
- *  - Optional Safety Limiter (zero-overhead bypass when off)
- *  - Volume-Matched A/B Bypass with smooth crossfade
- *  - Live FFT Spectrum & Peak Clip Detector (0 dBFS)
+ * AutoEQ Studio Web Audio API DSP Engine:
+ * Source -> Composite Auto-Preamp -> EQ Filter Bank (Parametric or 10-band Graphic)
+ * -> Pitch Shifter Worklet -> Parallel Reverb Send/Return -> ISO 226 Loudness Shelves
+ * -> BS2B Crossfeed -> L/R Balance & Mono -> Master Volume -> Night Mode / Safety Limiter
+ * -> AnalyserNode (FFT + Clip Detector) -> Destination
+ *
+ * Parallel volume-matched dry/wet crossfade ensures click-free bypass and never mutes audio.
  */
 export class AudioEngine {
   public readonly context: AudioContext;
 
   private readonly inputNode: GainNode;
   private readonly preampNode: GainNode;
+  private readonly volumeNode: GainNode;
   private readonly processedWetGain: GainNode;
   private readonly bypassMatchGain: GainNode;
   private readonly bypassDryGain: GainNode;
@@ -47,29 +52,46 @@ export class AudioEngine {
   // Dynamic EQ nodes
   private eqNodes: BiquadFilterNode[] = [];
 
-  // Optional DSP stage containers (lazily created & completely disconnected when off)
+  // Optional Pitch Shifter AudioWorklet
+  private readonly workletUrl?: string;
+  private pitchWorkletReady = false;
+  private pitchWorkletLoading: Promise<boolean> | null = null;
+  private pitchNode: AudioWorkletNode | null = null;
+
+  // Optional Parallel Reverb Send/Return
+  private reverbInput: GainNode | null = null;
+  private reverbDryGain: GainNode | null = null;
+  private reverbConvolver: ConvolverNode | null = null;
+  private reverbToneFilter: BiquadFilterNode | null = null;
+  private reverbWetGain: GainNode | null = null;
+  private reverbOutput: GainNode | null = null;
+  private reverbIrKey = '';
+  private reverbDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Optional ISO 226 Equal-Loudness
+  private loudnessLow: BiquadFilterNode | null = null;
+  private loudnessHigh: BiquadFilterNode | null = null;
+
+  // Optional BS2B Crossfeed
   private crossfeedInput: ChannelSplitterNode | null = null;
   private crossfeedOutput: ChannelMergerNode | null = null;
   private crossfeedNodes: AudioNode[] = [];
 
-  private loudnessLow: BiquadFilterNode | null = null;
-  private loudnessHigh: BiquadFilterNode | null = null;
-
-  private nightCompressor: DynamicsCompressorNode | null = null;
-  private nightPresence: BiquadFilterNode | null = null;
-  private nightMakeup: GainNode | null = null;
-
+  // Optional Channel Balance & Mono
   private balanceSplitter: ChannelSplitterNode | null = null;
   private balanceLeftGain: GainNode | null = null;
   private balanceRightGain: GainNode | null = null;
   private balanceMonoNode: GainNode | null = null;
   private balanceMerger: ChannelMergerNode | null = null;
 
-  private volumeNode: GainNode;
+  // Optional Night Mode & Safety Limiter
+  private nightPresence: BiquadFilterNode | null = null;
+  private nightCompressor: DynamicsCompressorNode | null = null;
+  private nightMakeup: GainNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
 
   // State
-  private filters: EqFilter[] = [];
+  private parametricFilters: EqFilter[] = [];
   private manualPreampDb = 0;
   private effectivePreampDb = 0;
   private settings: DspSettings = structuredClone(DEFAULT_DSP_SETTINGS);
@@ -85,6 +107,7 @@ export class AudioEngine {
 
   constructor(context?: AudioContext, options: AudioEngineOptions = {}) {
     this.context = context ?? new AudioContext();
+    this.workletUrl = options.workletUrl;
     this.onClipCallback = options.onClip;
 
     this.inputNode = this.context.createGain();
@@ -105,7 +128,7 @@ export class AudioEngine {
     this.timeDomainBuffer = new Float32Array(new ArrayBuffer(this.analyser.fftSize * 4));
     this.frequencyBuffer = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
 
-    // Wire constant endpoints
+    // Constant routing
     this.inputNode.connect(this.preampNode);
     this.inputNode.connect(this.bypassMatchGain);
     this.bypassMatchGain.connect(this.bypassDryGain);
@@ -115,74 +138,74 @@ export class AudioEngine {
     this.sumNode.connect(this.analyser);
     this.analyser.connect(this.context.destination);
 
-    // Build initial chain
     this.rebuildSignalChain();
     this.applyCrossfadeState(true);
     this.startClipMonitor();
   }
 
-  /** Connects an incoming Web Audio source node (MediaStream or MediaElement). */
   public attachSource(source: AudioNode): void {
     if (this.connectedSource) {
       try {
         this.connectedSource.disconnect(this.inputNode);
       } catch {
-        // Ignore if already disconnected
+        // Ignore
       }
     }
     this.connectedSource = source;
     source.connect(this.inputNode);
   }
 
-  /** Attaches a MediaStream (Chrome tabCapture). */
   public attachMediaStream(stream: MediaStream): MediaStreamAudioSourceNode {
     const source = this.context.createMediaStreamSource(stream);
     this.attachSource(source);
     return source;
   }
 
-  /** Attaches an HTMLMediaElement (Firefox content script). */
   public attachMediaElement(element: HTMLMediaElement): MediaElementAudioSourceNode {
     const source = this.context.createMediaElementSource(element);
     this.attachSource(source);
     return source;
   }
 
-  /** Returns the current automatically computed (or manual) preamp in dB. */
   public getEffectivePreampDb(): number {
     return this.effectivePreampDb;
   }
 
-  public getFilters(): readonly EqFilter[] {
-    return this.filters;
+  public getActiveEqFilters(): EqFilter[] {
+    if (this.settings.eqMode === 'graphic') {
+      return graphicGainsToFilters(this.settings.graphicGains);
+    }
+    return this.parametricFilters;
   }
 
   public getSettings(): DspSettings {
     return structuredClone(this.settings);
   }
 
-  /** Updates the parametric EQ profile filters and optional manual preamp fallback. */
   public setEqProfile(filters: readonly EqFilter[], manualPreampDb = 0): void {
-    const prevSignature = this.eqStructureSignature(this.filters);
-    this.filters = filters.map((f) => ({ ...f }));
+    const prevSig = this.eqStructureSignature(this.getActiveEqFilters());
+    this.parametricFilters = filters.map((f) => ({ ...f }));
     this.manualPreampDb = manualPreampDb;
-    const nextSignature = this.eqStructureSignature(this.filters);
+    const nextSig = this.eqStructureSignature(this.getActiveEqFilters());
 
-    if (prevSignature !== nextSignature) {
+    if (prevSig !== nextSig) {
       this.rebuildSignalChain();
     } else {
       this.updateEqNodeParameters();
     }
-
     this.updatePreampAndBypassMatch();
   }
 
-  /** Updates DSP module settings. Rewires graph only if module enable topology changed. */
   public updateSettings(partial: Partial<DspSettings>): void {
     const prev = this.settings;
+    const prevActiveEq = this.eqStructureSignature(this.getActiveEqFilters());
+
     const next: DspSettings = {
       ...prev,
       ...partial,
+      graphicGains: partial.graphicGains ? [...partial.graphicGains] : [...prev.graphicGains],
+      timePitch: { ...prev.timePitch, ...partial.timePitch },
+      reverb: { ...prev.reverb, ...partial.reverb },
       crossfeed: { ...prev.crossfeed, ...partial.crossfeed },
       loudness: { ...prev.loudness, ...partial.loudness },
       nightMode: { ...prev.nightMode, ...partial.nightMode },
@@ -190,19 +213,33 @@ export class AudioEngine {
       limiter: { ...prev.limiter, ...partial.limiter },
     };
 
+    this.settings = next;
+    const nextActiveEq = this.eqStructureSignature(this.getActiveEqFilters());
+
+    const wantPitch = this.isPitchWorkletActive(next);
+    if (wantPitch && !this.pitchWorkletReady) {
+      void this.loadPitchWorklet().then((loaded) => {
+        if (loaded && !this.disposed && this.isPitchWorkletActive(this.settings)) {
+          this.rebuildSignalChain();
+        }
+      });
+    }
+
     const topologyChanged =
-      this.isCrossfeedActive(prev) !== this.isCrossfeedActive(next) ||
+      prevActiveEq !== nextActiveEq ||
+      this.isPitchWorkletActive(prev) !== wantPitch ||
+      this.isReverbActive(prev) !== this.isReverbActive(next) ||
       this.isLoudnessActive(prev) !== this.isLoudnessActive(next) ||
-      this.isNightModeActive(prev) !== this.isNightModeActive(next) ||
+      this.isCrossfeedActive(prev) !== this.isCrossfeedActive(next) ||
       this.isBalanceActive(prev) !== this.isBalanceActive(next) ||
       prev.balance.mono !== next.balance.mono ||
+      this.isNightModeActive(prev) !== this.isNightModeActive(next) ||
       this.isLimiterActive(prev) !== this.isLimiterActive(next);
-
-    this.settings = next;
 
     if (topologyChanged) {
       this.rebuildSignalChain();
     } else {
+      this.updateEqNodeParameters();
       this.updateOptionalStageParameters();
     }
 
@@ -211,14 +248,12 @@ export class AudioEngine {
     this.applyCrossfadeState(false);
   }
 
-  /** Reads current FFT spectrum magnitudes (0-255 bytes, downsampled if targetBins given). */
   public getSpectrumData(targetBins?: number): Uint8Array {
     this.analyser.getByteFrequencyData(this.frequencyBuffer);
     if (!targetBins || targetBins >= this.frequencyBuffer.length) {
       return this.frequencyBuffer;
     }
 
-    // Logarithmically map FFT bins from 20 Hz to 20 kHz into targetBins for clean visualization
     const out = new Uint8Array(targetBins);
     const sampleRate = this.context.sampleRate || 48000;
     const binHz = sampleRate / this.analyser.fftSize;
@@ -229,7 +264,10 @@ export class AudioEngine {
       const fStart = Math.pow(10, minLog + (i / targetBins) * (maxLog - minLog));
       const fEnd = Math.pow(10, minLog + ((i + 1) / targetBins) * (maxLog - minLog));
       const idxStart = Math.max(0, Math.floor(fStart / binHz));
-      const idxEnd = Math.min(this.frequencyBuffer.length - 1, Math.max(idxStart, Math.ceil(fEnd / binHz)));
+      const idxEnd = Math.min(
+        this.frequencyBuffer.length - 1,
+        Math.max(idxStart, Math.ceil(fEnd / binHz))
+      );
       let peak = 0;
       for (let b = idxStart; b <= idxEnd; b++) {
         const v = this.frequencyBuffer[b]!;
@@ -240,20 +278,22 @@ export class AudioEngine {
     return out;
   }
 
-  /** Resumes the underlying AudioContext if suspended (browser autoplay policy). */
   public async resume(): Promise<void> {
     if (this.context.state === 'suspended') {
       await this.context.resume();
     }
   }
 
-  /** Cleanly stops clip monitoring, disconnects nodes, and closes AudioContext (optional). */
   public async dispose(closeContext = true): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     if (this.clipCheckTimer !== null) {
       clearInterval(this.clipCheckTimer);
       this.clipCheckTimer = null;
+    }
+    if (this.reverbDebounceTimer !== null) {
+      clearTimeout(this.reverbDebounceTimer);
+      this.reverbDebounceTimer = null;
     }
     this.disconnectProcessingChain();
     try {
@@ -265,14 +305,52 @@ export class AudioEngine {
       this.sumNode.disconnect();
       this.analyser.disconnect();
     } catch {
-      // Ignore already-disconnected errors
+      // Ignore
     }
     if (closeContext && this.context.state !== 'closed') {
       await this.context.close();
     }
   }
 
-  // ---- Internal topology helpers ----
+  // ---- Pitch Worklet Loader (runtime.getURL + Blob URL fallback) ----
+
+  private async loadPitchWorklet(): Promise<boolean> {
+    if (this.pitchWorkletReady) return true;
+    if (!this.context.audioWorklet) return false;
+    if (this.pitchWorkletLoading) return this.pitchWorkletLoading;
+
+    this.pitchWorkletLoading = (async () => {
+      if (this.workletUrl) {
+        try {
+          await this.context.audioWorklet.addModule(this.workletUrl);
+          this.pitchWorkletReady = true;
+          return true;
+        } catch {
+          // Fall back to Blob URL below
+        }
+      }
+
+      try {
+        const blob = new Blob([PITCH_SHIFTER_INLINE_SOURCE], { type: 'application/javascript' });
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+          await this.context.audioWorklet.addModule(blobUrl);
+          this.pitchWorkletReady = true;
+          return true;
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      } catch {
+        return false;
+      }
+    })().finally(() => {
+      this.pitchWorkletLoading = null;
+    });
+
+    return this.pitchWorkletLoading;
+  }
+
+  // ---- Active Stage Predicates (Zero CPU Overhead When Off) ----
 
   private eqStructureSignature(filters: readonly EqFilter[]): string {
     return filters
@@ -281,16 +359,24 @@ export class AudioEngine {
       .join(',');
   }
 
-  private isCrossfeedActive(s: DspSettings): boolean {
-    return s.crossfeed.enabled;
+  private isPitchWorkletActive(s: DspSettings): boolean {
+    return (
+      s.timePitch.enabled &&
+      !s.timePitch.tapeLink &&
+      Math.abs(s.timePitch.pitchSemitones) >= 0.05
+    );
+  }
+
+  private isReverbActive(s: DspSettings): boolean {
+    return s.reverb.enabled && s.reverb.mix > 0;
   }
 
   private isLoudnessActive(s: DspSettings): boolean {
     return s.loudness.enabled && s.volume < 100 && s.loudness.strength > 0;
   }
 
-  private isNightModeActive(s: DspSettings): boolean {
-    return s.nightMode.enabled;
+  private isCrossfeedActive(s: DspSettings): boolean {
+    return s.crossfeed.enabled;
   }
 
   private isBalanceActive(s: DspSettings): boolean {
@@ -303,9 +389,15 @@ export class AudioEngine {
     );
   }
 
+  private isNightModeActive(s: DspSettings): boolean {
+    return s.nightMode.enabled;
+  }
+
   private isLimiterActive(s: DspSettings): boolean {
     return s.limiter.enabled;
   }
+
+  // ---- Graph Construction ----
 
   private disconnectProcessingChain(): void {
     const safeDisconnect = (node: AudioNode | null) => {
@@ -321,24 +413,34 @@ export class AudioEngine {
     for (const node of this.eqNodes) safeDisconnect(node);
     this.eqNodes = [];
 
-    safeDisconnect(this.crossfeedInput);
-    safeDisconnect(this.crossfeedOutput);
-    for (const node of this.crossfeedNodes) safeDisconnect(node);
-    this.crossfeedInput = null;
-    this.crossfeedOutput = null;
-    this.crossfeedNodes = [];
+    safeDisconnect(this.pitchNode);
+    this.pitchNode = null;
+
+    safeDisconnect(this.reverbInput);
+    safeDisconnect(this.reverbDryGain);
+    safeDisconnect(this.reverbConvolver);
+    safeDisconnect(this.reverbToneFilter);
+    safeDisconnect(this.reverbWetGain);
+    safeDisconnect(this.reverbOutput);
+    this.reverbInput = null;
+    this.reverbDryGain = null;
+    this.reverbConvolver = null;
+    this.reverbToneFilter = null;
+    this.reverbWetGain = null;
+    this.reverbOutput = null;
+    this.reverbIrKey = '';
 
     safeDisconnect(this.loudnessLow);
     safeDisconnect(this.loudnessHigh);
     this.loudnessLow = null;
     this.loudnessHigh = null;
 
-    safeDisconnect(this.nightCompressor);
-    safeDisconnect(this.nightPresence);
-    safeDisconnect(this.nightMakeup);
-    this.nightCompressor = null;
-    this.nightPresence = null;
-    this.nightMakeup = null;
+    safeDisconnect(this.crossfeedInput);
+    safeDisconnect(this.crossfeedOutput);
+    for (const node of this.crossfeedNodes) safeDisconnect(node);
+    this.crossfeedInput = null;
+    this.crossfeedOutput = null;
+    this.crossfeedNodes = [];
 
     safeDisconnect(this.balanceSplitter);
     safeDisconnect(this.balanceLeftGain);
@@ -352,21 +454,25 @@ export class AudioEngine {
     this.balanceMerger = null;
 
     safeDisconnect(this.volumeNode);
+
+    safeDisconnect(this.nightPresence);
+    safeDisconnect(this.nightCompressor);
+    safeDisconnect(this.nightMakeup);
+    this.nightPresence = null;
+    this.nightCompressor = null;
+    this.nightMakeup = null;
+
     safeDisconnect(this.limiterNode);
     this.limiterNode = null;
   }
 
-  /**
-   * Rebuilds the processed signal chain cleanly. Any disabled DSP module is
-   * omitted completely from the audio graph for zero CPU/latency overhead.
-   */
   private rebuildSignalChain(): void {
     this.disconnectProcessingChain();
 
     let cursor: AudioNode = this.preampNode;
 
-    // 1. Parametric EQ nodes (only enabled filters)
-    const activeFilters = this.filters.filter((f) => f.enabled);
+    // 1. EQ Filter Bank (Parametric or 10-band ISO Graphic)
+    const activeFilters = this.getActiveEqFilters().filter((f) => f.enabled);
     for (const flt of activeFilters) {
       const biquad = this.context.createBiquadFilter();
       biquad.type = flt.type;
@@ -378,17 +484,47 @@ export class AudioEngine {
       this.eqNodes.push(biquad);
     }
 
-    // 2. Optional BS2B Headphone Crossfeed
-    if (this.isCrossfeedActive(this.settings)) {
-      const { input, output, internal } = this.createBs2bStage();
-      cursor.connect(input);
-      this.crossfeedInput = input;
-      this.crossfeedOutput = output;
-      this.crossfeedNodes = internal;
-      cursor = output;
+    // 2. Pitch Shifter AudioWorklet (auto-bypassed at 0 st or when Tape Link is ON)
+    if (this.isPitchWorkletActive(this.settings) && this.pitchWorkletReady) {
+      try {
+        this.pitchNode = new AudioWorkletNode(this.context, PITCH_SHIFTER_PROCESSOR_NAME, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        cursor.connect(this.pitchNode);
+        cursor = this.pitchNode;
+      } catch {
+        this.pitchNode = null;
+      }
     }
 
-    // 3. Optional ISO 226 Equal-Loudness
+    // 3. Parallel Reverb Send/Return
+    if (this.isReverbActive(this.settings)) {
+      this.reverbInput = this.context.createGain();
+      this.reverbDryGain = this.context.createGain();
+      this.reverbConvolver = this.context.createConvolver();
+      this.reverbConvolver.normalize = false;
+      this.reverbToneFilter = this.context.createBiquadFilter();
+      this.reverbToneFilter.type = 'lowpass';
+      this.reverbToneFilter.Q.value = 0.707;
+      this.reverbWetGain = this.context.createGain();
+      this.reverbOutput = this.context.createGain();
+
+      cursor.connect(this.reverbInput);
+      // Dry path
+      this.reverbInput.connect(this.reverbDryGain);
+      this.reverbDryGain.connect(this.reverbOutput);
+      // Wet path
+      this.reverbInput.connect(this.reverbConvolver);
+      this.reverbConvolver.connect(this.reverbToneFilter);
+      this.reverbToneFilter.connect(this.reverbWetGain);
+      this.reverbWetGain.connect(this.reverbOutput);
+
+      cursor = this.reverbOutput;
+    }
+
+    // 4. ISO 226 Loudness Shelves
     if (this.isLoudnessActive(this.settings)) {
       this.loudnessLow = this.context.createBiquadFilter();
       this.loudnessLow.type = 'lowshelf';
@@ -405,7 +541,47 @@ export class AudioEngine {
       cursor = this.loudnessHigh;
     }
 
-    // 4. Optional Night Mode / Dialogue Normalizer
+    // 5. BS2B Headphone Crossfeed
+    if (this.isCrossfeedActive(this.settings)) {
+      const { input, output, internal } = this.createBs2bStage();
+      cursor.connect(input);
+      this.crossfeedInput = input;
+      this.crossfeedOutput = output;
+      this.crossfeedNodes = internal;
+      cursor = output;
+    }
+
+    // 6. L/R Balance & Mono Stage
+    if (this.isBalanceActive(this.settings)) {
+      this.balanceSplitter = this.context.createChannelSplitter(2);
+      this.balanceLeftGain = this.context.createGain();
+      this.balanceRightGain = this.context.createGain();
+      this.balanceMerger = this.context.createChannelMerger(2);
+
+      cursor.connect(this.balanceSplitter);
+
+      if (this.settings.balance.mono) {
+        this.balanceMonoNode = this.context.createGain();
+        this.balanceMonoNode.gain.value = 0.5;
+        this.balanceSplitter.connect(this.balanceMonoNode, 0);
+        this.balanceSplitter.connect(this.balanceMonoNode, 1);
+        this.balanceMonoNode.connect(this.balanceLeftGain);
+        this.balanceMonoNode.connect(this.balanceRightGain);
+      } else {
+        this.balanceSplitter.connect(this.balanceLeftGain, 0);
+        this.balanceSplitter.connect(this.balanceRightGain, 1);
+      }
+
+      this.balanceLeftGain.connect(this.balanceMerger, 0, 0);
+      this.balanceRightGain.connect(this.balanceMerger, 0, 1);
+      cursor = this.balanceMerger;
+    }
+
+    // 7. Master Volume
+    cursor.connect(this.volumeNode);
+    cursor = this.volumeNode;
+
+    // 8. Night Mode / Dialogue Normalizer
     if (this.isNightModeActive(this.settings)) {
       this.nightPresence = this.context.createBiquadFilter();
       this.nightPresence.type = 'peaking';
@@ -424,38 +600,7 @@ export class AudioEngine {
       cursor = this.nightMakeup;
     }
 
-    // 5. Optional Channel Balance & Mono Downmix
-    if (this.isBalanceActive(this.settings)) {
-      this.balanceSplitter = this.context.createChannelSplitter(2);
-      this.balanceLeftGain = this.context.createGain();
-      this.balanceRightGain = this.context.createGain();
-      this.balanceMerger = this.context.createChannelMerger(2);
-
-      cursor.connect(this.balanceSplitter);
-
-      if (this.settings.balance.mono) {
-        // Sum L and R equally into mono, then apply L/R channel gains
-        this.balanceMonoNode = this.context.createGain();
-        this.balanceMonoNode.gain.value = 0.5;
-        this.balanceSplitter.connect(this.balanceMonoNode, 0);
-        this.balanceSplitter.connect(this.balanceMonoNode, 1);
-        this.balanceMonoNode.connect(this.balanceLeftGain);
-        this.balanceMonoNode.connect(this.balanceRightGain);
-      } else {
-        this.balanceSplitter.connect(this.balanceLeftGain, 0);
-        this.balanceSplitter.connect(this.balanceRightGain, 1);
-      }
-
-      this.balanceLeftGain.connect(this.balanceMerger, 0, 0);
-      this.balanceRightGain.connect(this.balanceMerger, 0, 1);
-      cursor = this.balanceMerger;
-    }
-
-    // 6. Master Volume
-    cursor.connect(this.volumeNode);
-    cursor = this.volumeNode;
-
-    // 7. Optional Safety Limiter
+    // 9. Safety Limiter
     if (this.isLimiterActive(this.settings)) {
       this.limiterNode = this.context.createDynamicsCompressor();
       this.limiterNode.knee.value = 0;
@@ -466,17 +611,12 @@ export class AudioEngine {
       cursor = this.limiterNode;
     }
 
-    // Terminate into wet crossfade gain
     cursor.connect(this.processedWetGain);
 
     this.updateOptionalStageParameters();
     this.updateVolume();
   }
 
-  /**
-   * Builds a Bauer Stereophonic-to-Binaural (BS2B) headphone crossfeed network:
-   * ChannelSplitter -> direct path + crossfed low-pass Biquad + interaural DelayNode -> ChannelMerger.
-   */
   private createBs2bStage(): {
     input: ChannelSplitterNode;
     output: ChannelMergerNode;
@@ -488,7 +628,6 @@ export class AudioEngine {
     const directL = this.context.createGain();
     const directR = this.context.createGain();
 
-    // Crossfeed path L->R and R->L: low-pass filter + interaural time delay (~260 us) + feed attenuation
     const lpLtoR = this.context.createBiquadFilter();
     lpLtoR.type = 'lowpass';
     lpLtoR.Q.value = 0.707;
@@ -503,13 +642,11 @@ export class AudioEngine {
     const feedLtoR = this.context.createGain();
     const feedRtoL = this.context.createGain();
 
-    // Direct channels
     splitter.connect(directL, 0);
     splitter.connect(directR, 1);
     directL.connect(merger, 0, 0);
     directR.connect(merger, 0, 1);
 
-    // Crossfed channels
     splitter.connect(lpLtoR, 0);
     lpLtoR.connect(delayLtoR);
     delayLtoR.connect(feedLtoR);
@@ -520,36 +657,85 @@ export class AudioEngine {
     delayRtoL.connect(feedRtoL);
     feedRtoL.connect(merger, 0, 0);
 
-    const internal: AudioNode[] = [
-      directL,
-      directR,
-      lpLtoR,
-      lpRtoL,
-      delayLtoR,
-      delayRtoL,
-      feedLtoR,
-      feedRtoL,
-    ];
-
-    return { input: splitter, output: merger, internal };
+    return {
+      input: splitter,
+      output: merger,
+      internal: [directL, directR, lpLtoR, lpRtoL, delayLtoR, delayRtoL, feedLtoR, feedRtoL],
+    };
   }
 
   private updateEqNodeParameters(): void {
     const now = this.context.currentTime;
-    const activeFilters = this.filters.filter((f) => f.enabled);
+    const activeFilters = this.getActiveEqFilters().filter((f) => f.enabled);
     for (let i = 0; i < Math.min(activeFilters.length, this.eqNodes.length); i++) {
       const flt = activeFilters[i]!;
       const node = this.eqNodes[i]!;
-      node.frequency.setTargetAtTime(flt.frequency, now, RAMP_SECONDS / 3);
-      node.gain.setTargetAtTime(flt.gain, now, RAMP_SECONDS / 3);
-      node.Q.setTargetAtTime(flt.q, now, RAMP_SECONDS / 3);
+      node.frequency.setTargetAtTime(flt.frequency, now, SMOOTH_TC);
+      node.gain.setTargetAtTime(flt.gain, now, SMOOTH_TC);
+      node.Q.setTargetAtTime(flt.q, now, SMOOTH_TC);
+    }
+  }
+
+  private scheduleReverbIrUpdate(space: ReverbSpace, decaySec: number, immediate: boolean): void {
+    const key = `${space}:${decaySec.toFixed(2)}`;
+    if (key === this.reverbIrKey || !this.reverbConvolver) return;
+
+    const applyIr = () => {
+      if (this.disposed || !this.reverbConvolver) return;
+      this.reverbConvolver.buffer = createReverbAudioBuffer(this.context, space, decaySec);
+      this.reverbIrKey = key;
+    };
+
+    if (this.reverbDebounceTimer !== null) {
+      clearTimeout(this.reverbDebounceTimer);
+      this.reverbDebounceTimer = null;
+    }
+
+    if (immediate || !this.reverbIrKey) {
+      applyIr();
+    } else {
+      this.reverbDebounceTimer = setTimeout(applyIr, 120);
     }
   }
 
   private updateOptionalStageParameters(): void {
     const now = this.context.currentTime;
 
-    // Crossfeed parameters
+    // Pitch shifter ratio
+    if (this.pitchNode) {
+      const ratioParam = this.pitchNode.parameters.get('pitchRatio');
+      if (ratioParam) {
+        const clampedSt = Math.max(-12, Math.min(12, this.settings.timePitch.pitchSemitones));
+        const ratio = Math.pow(2, clampedSt / 12);
+        ratioParam.setTargetAtTime(ratio, now, SMOOTH_TC);
+      }
+    }
+
+    // Parallel Reverb parameters
+    if (this.reverbDryGain && this.reverbWetGain && this.reverbToneFilter) {
+      const mixNorm = Math.max(0, Math.min(1, this.settings.reverb.mix / 100));
+      // Equal-power-like dry/wet curve keeping perceived loudness balanced
+      const dryGain = Math.cos(mixNorm * Math.PI * 0.5);
+      const wetGain = Math.sin(mixNorm * Math.PI * 0.5) * 1.15;
+      const toneHz = Math.max(1000, Math.min(16000, this.settings.reverb.toneHz));
+
+      this.reverbDryGain.gain.setTargetAtTime(dryGain, now, SMOOTH_TC);
+      this.reverbWetGain.gain.setTargetAtTime(wetGain, now, SMOOTH_TC);
+      this.reverbToneFilter.frequency.setTargetAtTime(toneHz, now, SMOOTH_TC);
+      this.scheduleReverbIrUpdate(this.settings.reverb.space, this.settings.reverb.decaySec, false);
+    }
+
+    // ISO 226 Loudness
+    if (this.loudnessLow && this.loudnessHigh) {
+      const { bassBoostDb, trebleBoostDb } = computeIso226Compensation(
+        this.settings.volume,
+        this.settings.loudness.strength
+      );
+      this.loudnessLow.gain.setTargetAtTime(bassBoostDb, now, SMOOTH_TC);
+      this.loudnessHigh.gain.setTargetAtTime(trebleBoostDb, now, SMOOTH_TC);
+    }
+
+    // BS2B Crossfeed
     if (this.crossfeedNodes.length === 8) {
       const [directL, directR, lpLtoR, lpRtoL, delayLtoR, delayRtoL, feedLtoR, feedRtoL] =
         this.crossfeedNodes as [
@@ -563,113 +749,88 @@ export class AudioEngine {
           GainNode,
         ];
 
-      const { cutoffHz, feedDb } = this.getBs2bParams();
-      // Approximate BS2B crossfeed attenuation and direct compensation to maintain constant loudness
-      const crossRatio = dbToLinear(-Math.max(3, Math.min(15, feedDb)));
+      // Map depth (0..1) -> BS2B crossfeed attenuation (12 dB subtle -> 3.5 dB deep)
+      const depth = Math.max(0, Math.min(1, this.settings.crossfeed.depth));
+      const feedDb = 12 - depth * 8.5;
+      const cutoffHz = Math.max(500, Math.min(1000, this.settings.crossfeed.cutoffHz || 700));
+      const crossRatio = dbToLinear(-feedDb);
       const directScale = 1 / (1 + crossRatio * 0.65);
       const feedScale = directScale * crossRatio;
-      const itdSeconds = cutoffHz <= 660 ? 0.0003 : 0.00026; // ~260-300 us interaural time delay
+      const itdSeconds = cutoffHz <= 660 ? 0.0003 : 0.00026;
 
-      directL.gain.setTargetAtTime(directScale, now, RAMP_SECONDS / 3);
-      directR.gain.setTargetAtTime(directScale, now, RAMP_SECONDS / 3);
-      lpLtoR.frequency.setTargetAtTime(cutoffHz, now, RAMP_SECONDS / 3);
-      lpRtoL.frequency.setTargetAtTime(cutoffHz, now, RAMP_SECONDS / 3);
-      delayLtoR.delayTime.setTargetAtTime(itdSeconds, now, RAMP_SECONDS / 3);
-      delayRtoL.delayTime.setTargetAtTime(itdSeconds, now, RAMP_SECONDS / 3);
-      feedLtoR.gain.setTargetAtTime(feedScale, now, RAMP_SECONDS / 3);
-      feedRtoL.gain.setTargetAtTime(feedScale, now, RAMP_SECONDS / 3);
+      directL.gain.setTargetAtTime(directScale, now, SMOOTH_TC);
+      directR.gain.setTargetAtTime(directScale, now, SMOOTH_TC);
+      lpLtoR.frequency.setTargetAtTime(cutoffHz, now, SMOOTH_TC);
+      lpRtoL.frequency.setTargetAtTime(cutoffHz, now, SMOOTH_TC);
+      delayLtoR.delayTime.setTargetAtTime(itdSeconds, now, SMOOTH_TC);
+      delayRtoL.delayTime.setTargetAtTime(itdSeconds, now, SMOOTH_TC);
+      feedLtoR.gain.setTargetAtTime(feedScale, now, SMOOTH_TC);
+      feedRtoL.gain.setTargetAtTime(feedScale, now, SMOOTH_TC);
     }
 
-    // ISO 226 Equal-Loudness parameters
-    if (this.loudnessLow && this.loudnessHigh) {
-      const { bassBoostDb, trebleBoostDb } = computeIso226Compensation(
-        this.settings.volume,
-        this.settings.loudness.strength
-      );
-      this.loudnessLow.gain.setTargetAtTime(bassBoostDb, now, RAMP_SECONDS / 2);
-      this.loudnessHigh.gain.setTargetAtTime(trebleBoostDb, now, RAMP_SECONDS / 2);
-    }
-
-    // Night Mode / Dialogue Normalizer parameters
-    if (this.nightCompressor && this.nightPresence && this.nightMakeup) {
-      const strength = Math.max(0, Math.min(1, this.settings.nightMode.strength));
-      // Threshold from -18 dB to -32 dB, ratio from 3:1 to 7:1, gentle 1-4 kHz presence boost
-      const threshold = -18 - strength * 14;
-      const ratio = 3 + strength * 4;
-      const presenceDb = 1.2 + strength * 2.3;
-      const makeupDb = strength * 4.5;
-
-      this.nightCompressor.threshold.setTargetAtTime(threshold, now, RAMP_SECONDS / 2);
-      this.nightCompressor.knee.setTargetAtTime(16, now, RAMP_SECONDS / 2);
-      this.nightCompressor.ratio.setTargetAtTime(ratio, now, RAMP_SECONDS / 2);
-      this.nightPresence.gain.setTargetAtTime(presenceDb, now, RAMP_SECONDS / 2);
-      this.nightMakeup.gain.setTargetAtTime(dbToLinear(makeupDb), now, RAMP_SECONDS / 2);
-    }
-
-    // Channel Balance & Mono parameters
+    // Channel Balance & Mono
     if (this.balanceLeftGain && this.balanceRightGain) {
       const pan = Math.max(-1, Math.min(1, this.settings.balance.pan));
       const panLeft = pan > 0 ? 1 - pan : 1;
       const panRight = pan < 0 ? 1 + pan : 1;
       const left = Math.max(0, Math.min(1, this.settings.balance.leftGain)) * panLeft;
       const right = Math.max(0, Math.min(1, this.settings.balance.rightGain)) * panRight;
-      this.balanceLeftGain.gain.setTargetAtTime(left, now, RAMP_SECONDS / 3);
-      this.balanceRightGain.gain.setTargetAtTime(right, now, RAMP_SECONDS / 3);
+      this.balanceLeftGain.gain.setTargetAtTime(left, now, SMOOTH_TC);
+      this.balanceRightGain.gain.setTargetAtTime(right, now, SMOOTH_TC);
     }
 
-    // Safety Limiter parameters
+    // Night Mode
+    if (this.nightCompressor && this.nightPresence && this.nightMakeup) {
+      const strength = Math.max(0, Math.min(1, this.settings.nightMode.strength));
+      this.nightCompressor.threshold.setTargetAtTime(-18 - strength * 14, now, SMOOTH_TC);
+      this.nightCompressor.knee.setTargetAtTime(16, now, SMOOTH_TC);
+      this.nightCompressor.ratio.setTargetAtTime(3 + strength * 4, now, SMOOTH_TC);
+      this.nightPresence.gain.setTargetAtTime(1.2 + strength * 2.3, now, SMOOTH_TC);
+      this.nightMakeup.gain.setTargetAtTime(dbToLinear(strength * 4.5), now, SMOOTH_TC);
+    }
+
+    // Safety Limiter
     if (this.limiterNode) {
       const thresh = Math.max(-6, Math.min(-0.1, this.settings.limiter.thresholdDb));
-      this.limiterNode.threshold.setTargetAtTime(thresh, now, RAMP_SECONDS / 3);
-    }
-  }
-
-  private getBs2bParams(): { cutoffHz: number; feedDb: number } {
-    switch (this.settings.crossfeed.preset) {
-      case 'cmoy':
-        return { cutoffHz: 700, feedDb: 6.0 };
-      case 'jmeier':
-        return { cutoffHz: 650, feedDb: 9.5 };
-      default:
-        return {
-          cutoffHz: this.settings.crossfeed.cutoffHz || 700,
-          feedDb: this.settings.crossfeed.feedDb || 4.5,
-        };
+      this.limiterNode.threshold.setTargetAtTime(thresh, now, SMOOTH_TC);
     }
   }
 
   private updatePreampAndBypassMatch(): void {
     const sampleRate = this.context.sampleRate || 48000;
+    const activeFilters = this.getActiveEqFilters();
     const computed = this.settings.autoPreamp
-      ? computeAutoPreampDb(this.filters, sampleRate)
+      ? computeAutoPreampDb(activeFilters, sampleRate)
       : Math.min(0, this.manualPreampDb);
 
     this.effectivePreampDb = computed;
 
     const now = this.context.currentTime;
-    this.preampNode.gain.setTargetAtTime(dbToLinear(computed), now, RAMP_SECONDS / 3);
+    this.preampNode.gain.setTargetAtTime(dbToLinear(computed), now, SMOOTH_TC);
 
-    // Volume-matched bypass gain: match processed output's perceived loudness + volume slider
     const volumeLinear = Math.max(0, Math.min(1.5, this.settings.volume / 100));
     if (this.settings.masterEnabled) {
-      const matchDb = computeBypassMatchGainDb(this.filters, computed, sampleRate);
-      const bypassGain = dbToLinear(matchDb) * volumeLinear;
-      this.bypassMatchGain.gain.setTargetAtTime(bypassGain, now, RAMP_SECONDS / 3);
+      const matchDb = computeBypassMatchGainDb(activeFilters, computed, sampleRate);
+      this.bypassMatchGain.gain.setTargetAtTime(dbToLinear(matchDb) * volumeLinear, now, SMOOTH_TC);
     } else {
-      // Master power OFF = pure unity passthrough (0 dB)
-      this.bypassMatchGain.gain.setTargetAtTime(1.0, now, RAMP_SECONDS / 3);
+      // Master Power OFF -> pure unity passthrough (never mutes playback)
+      this.bypassMatchGain.gain.setTargetAtTime(1.0, now, SMOOTH_TC);
     }
   }
 
   private updateVolume(): void {
     const now = this.context.currentTime;
     const linear = Math.max(0, Math.min(1.5, this.settings.volume / 100));
-    this.volumeNode.gain.setTargetAtTime(linear, now, RAMP_SECONDS / 3);
-    // Keep bypass volume-matched when slider changes
+    this.volumeNode.gain.setTargetAtTime(linear, now, SMOOTH_TC);
+
     if (this.settings.masterEnabled) {
       const sampleRate = this.context.sampleRate || 48000;
-      const matchDb = computeBypassMatchGainDb(this.filters, this.effectivePreampDb, sampleRate);
-      this.bypassMatchGain.gain.setTargetAtTime(dbToLinear(matchDb) * linear, now, RAMP_SECONDS / 3);
+      const matchDb = computeBypassMatchGainDb(
+        this.getActiveEqFilters(),
+        this.effectivePreampDb,
+        sampleRate
+      );
+      this.bypassMatchGain.gain.setTargetAtTime(dbToLinear(matchDb) * linear, now, SMOOTH_TC);
     }
   }
 
@@ -685,13 +846,12 @@ export class AudioEngine {
     } else {
       this.processedWetGain.gain.cancelScheduledValues(now);
       this.bypassDryGain.gain.cancelScheduledValues(now);
-      this.processedWetGain.gain.setTargetAtTime(wetTarget, now, RAMP_SECONDS / 3);
-      this.bypassDryGain.gain.setTargetAtTime(dryTarget, now, RAMP_SECONDS / 3);
+      this.processedWetGain.gain.setTargetAtTime(wetTarget, now, SMOOTH_TC);
+      this.bypassDryGain.gain.setTargetAtTime(dryTarget, now, SMOOTH_TC);
     }
   }
 
   private startClipMonitor(): void {
-    // Check peaks every 80ms; emit callback ONLY on clip events (or transition back to non-clipping)
     this.clipCheckTimer = setInterval(() => {
       if (this.disposed || this.context.state !== 'running') return;
       this.analyser.getFloatTimeDomainData(this.timeDomainBuffer);

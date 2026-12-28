@@ -1,8 +1,14 @@
-import { resolveProfileForTab } from '../capture/profile-resolver';
-import type { ActiveTabStatus, RuntimeMessage } from '../capture/messages';
-import { searchProfiles, type RankedProfile } from '../data/catalog';
+import type {
+  ActiveTabStatus,
+  RuntimeMessage,
+  SelectProfileResponse,
+} from '../capture/messages';
+import { resolveProfileForTabSync } from '../capture/profile-resolver';
+import { searchCatalog, type RankedCatalogItem } from '../data/catalog';
+import type { AutoEqIndexEntry } from '../dsp/types';
 import { ext, sendRuntimeMessage } from '../shared/browser-api';
 import { drawMiniCurve } from '../shared/curve-renderer';
+import { getAutoEqIndex } from '../storage/autoeq-db';
 import {
   loadState,
   patchState,
@@ -14,6 +20,7 @@ const rootEl = document.getElementById('popup-root') as HTMLElement;
 const powerBtn = document.getElementById('power-btn') as HTMLButtonElement;
 const tabTitleEl = document.getElementById('tab-title') as HTMLDivElement;
 const bypassBtn = document.getElementById('bypass-btn') as HTMLButtonElement;
+const drmNoticeEl = document.getElementById('drm-notice') as HTMLDivElement;
 
 const searchInput = document.getElementById('profile-search') as HTMLInputElement;
 const autoBadge = document.getElementById('auto-badge') as HTMLSpanElement;
@@ -23,6 +30,7 @@ const pickerSection = document.getElementById('picker-section') as HTMLElement;
 
 const curveSection = document.getElementById('curve-section') as HTMLElement;
 const curveCanvas = document.getElementById('mini-curve') as HTMLCanvasElement;
+const fxPillsEl = document.getElementById('fx-pills') as HTMLDivElement;
 
 const clipDot = document.getElementById('clip-dot') as HTMLSpanElement;
 const volumeSlider = document.getElementById('volume-slider') as HTMLInputElement;
@@ -32,21 +40,55 @@ const editorBtn = document.getElementById('editor-btn') as HTMLButtonElement;
 
 let state: PersistedState;
 let tabStatus: ActiveTabStatus | null = null;
+let indexEntries: AutoEqIndexEntry[] = [];
 let dropdownOpen = false;
 let highlightedIndex = 0;
-let currentResults: RankedProfile[] = [];
+let currentResults: RankedCatalogItem[] = [];
 let clipHideTimer: ReturnType<typeof setTimeout> | null = null;
+let loadingProfileName: string | null = null;
+
+function renderFxPills(): void {
+  const pills: string[] = [];
+  const { timePitch, reverb } = state.dsp;
+
+  if (timePitch.enabled && Math.abs(timePitch.speed - 1.0) > 0.005) {
+    pills.push(`${timePitch.speed.toFixed(2)}x`);
+  }
+  if (timePitch.enabled && !timePitch.tapeLink && Math.abs(timePitch.pitchSemitones) >= 0.1) {
+    const sign = timePitch.pitchSemitones > 0 ? '+' : '';
+    pills.push(`${sign}${timePitch.pitchSemitones.toFixed(1)}st`);
+  }
+  if (reverb.enabled && reverb.mix > 0) {
+    pills.push(`Rev ${Math.round(reverb.mix)}%`);
+  }
+
+  if (pills.length === 0) {
+    fxPillsEl.hidden = true;
+    fxPillsEl.innerHTML = '';
+    return;
+  }
+
+  fxPillsEl.hidden = false;
+  fxPillsEl.innerHTML = '';
+  for (const label of pills) {
+    const span = document.createElement('span');
+    span.className = 'fx-pill';
+    span.textContent = label;
+    fxPillsEl.appendChild(span);
+  }
+}
 
 function render(): void {
   if (!state) return;
 
-  const resolved = resolveProfileForTab(state, tabStatus?.tabUrl);
-  const isActive = state.dsp.masterEnabled && !state.dsp.bypass;
+  const resolved = resolveProfileForTabSync(state, tabStatus?.tabUrl);
+  const isBypassed = state.dsp.bypass || resolved.autoBypassed;
+  const isActive = state.dsp.masterEnabled && !isBypassed;
 
   rootEl.classList.toggle('is-off', !state.dsp.masterEnabled);
   powerBtn.setAttribute('aria-pressed', String(state.dsp.masterEnabled));
-  bypassBtn.setAttribute('aria-pressed', String(state.dsp.bypass));
-  bypassBtn.title = state.dsp.bypass
+  bypassBtn.setAttribute('aria-pressed', String(isBypassed));
+  bypassBtn.title = isBypassed
     ? 'Bypassed (Original Audio) — Click to restore EQ'
     : 'A/B Bypass (Volume-Matched)';
 
@@ -54,28 +96,39 @@ function render(): void {
   tabTitleEl.textContent = titleText;
   tabTitleEl.title = tabStatus?.error ? `${titleText} — ${tabStatus.error}` : titleText;
 
-  // Combobox display (don't clobber user typing while dropdown is open)
-  if (!dropdownOpen) {
-    searchInput.value = resolved.profile.name;
+  // Slim 1-line Firefox CORS/DRM notice (hidden unless blocked)
+  if (tabStatus?.drmNotice) {
+    drmNoticeEl.hidden = false;
+    drmNoticeEl.textContent = tabStatus.drmNotice;
+    drmNoticeEl.title = tabStatus.drmNotice;
+  } else {
+    drmNoticeEl.hidden = true;
   }
 
-  // Subtle Auto badge when matched by a site or device rule
+  if (!dropdownOpen) {
+    searchInput.value = loadingProfileName
+      ? `Loading ${loadingProfileName}…`
+      : (tabStatus?.resolvedProfileName || resolved.profile.name);
+  }
+
   if (resolved.autoMatchedBy) {
     autoBadge.hidden = false;
+    autoBadge.textContent = resolved.autoBypassed ? 'Auto-Bypass' : 'Auto';
     autoBadge.title =
       resolved.autoMatchedBy === 'site'
-        ? `Auto-switched by site rule (${resolved.autoMatchedLabel})`
-        : `Auto-switched by output device (${resolved.autoMatchedLabel})`;
+        ? `Auto-matched by site rule (${resolved.autoMatchedLabel})`
+        : `Auto-matched by output device (${resolved.autoMatchedLabel})`;
   } else {
     autoBadge.hidden = true;
   }
 
-  // Mini Curve Preview (Auto-Preamp stays silent unless hovered)
+  // Mini Curve Preview — Auto-Preamp stays silent unless hovered
   curveSection.title =
     resolved.effectivePreampDb < 0
       ? `${resolved.profile.name} · Auto-Preamp ${resolved.effectivePreampDb.toFixed(1)} dB`
-      : `${resolved.profile.name}`;
-  drawMiniCurve(curveCanvas, resolved.filters, { active: isActive });
+      : resolved.profile.name;
+  drawMiniCurve(curveCanvas, resolved.effectiveEqFilters, { active: isActive });
+  renderFxPills();
 
   // Quick Strip
   volumeSlider.value = String(state.dsp.volume);
@@ -96,25 +149,26 @@ function showClipIndicator(): void {
 }
 
 function renderDropdown(query: string): void {
-  currentResults = searchProfiles({
+  currentResults = searchCatalog({
     query,
     favorites: state.favorites,
     recentIds: state.recentIds,
     customProfiles: state.customProfiles,
-    limit: 50,
+    indexEntries,
+    limit: 60,
   });
 
   if (highlightedIndex >= currentResults.length) {
     highlightedIndex = 0;
   }
 
-  const resolved = resolveProfileForTab(state, tabStatus?.tabUrl);
+  const activeId = tabStatus?.resolvedProfileId ?? state.activeProfileId;
   dropdownEl.innerHTML = '';
 
   if (currentResults.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'dropdown-empty';
-    empty.textContent = 'No matching IEMs or profiles';
+    empty.textContent = 'No matching headphones or profiles';
     dropdownEl.appendChild(empty);
     return;
   }
@@ -133,14 +187,14 @@ function renderDropdown(query: string): void {
       shownOtherHeader = true;
       const hdr = document.createElement('div');
       hdr.className = 'dropdown-group';
-      hdr.textContent = query.trim() ? 'Matches' : 'Profiles';
+      hdr.textContent = query.trim() ? 'AutoEQ Matches' : 'Profiles';
       dropdownEl.appendChild(hdr);
     }
 
     const row = document.createElement('div');
     row.className = 'dropdown-item';
     row.setAttribute('role', 'option');
-    if (entry.profile.id === resolved.profile.id) row.classList.add('is-selected');
+    if (entry.item.id === activeId) row.classList.add('is-selected');
     if (idx === highlightedIndex) row.classList.add('is-highlighted');
 
     const main = document.createElement('div');
@@ -148,23 +202,28 @@ function renderDropdown(query: string): void {
 
     const nameSpan = document.createElement('span');
     nameSpan.className = 'item-name';
-    nameSpan.textContent = entry.profile.name;
+    nameSpan.textContent = entry.item.name;
 
-    const metaSpan = document.createElement('span');
-    metaSpan.className = 'item-meta';
-    const typeLabel =
-      entry.profile.type === 'over-ear'
-        ? 'Over-Ear'
-        : entry.profile.type === 'tws'
-          ? 'TWS'
-          : 'IEM';
-    metaSpan.textContent =
-      entry.profile.id === 'flat'
-        ? 'Neutral'
-        : `${typeLabel} · ${entry.profile.source}`;
+    const meta = document.createElement('span');
+    meta.className = 'item-meta';
 
-    main.appendChild(nameSpan);
-    main.appendChild(metaSpan);
+    if (!entry.item.isUtility) {
+      const tag = document.createElement('span');
+      tag.className = 'type-tag';
+      tag.textContent =
+        entry.item.type === 'over-ear'
+          ? 'Over-Ear'
+          : entry.item.type === 'tws'
+            ? 'TWS'
+            : 'IEM';
+      meta.appendChild(tag);
+    }
+
+    const src = document.createElement('span');
+    src.textContent = entry.item.source;
+    meta.appendChild(src);
+
+    main.append(nameSpan, meta);
 
     const starBtn = document.createElement('button');
     starBtn.type = 'button';
@@ -174,15 +233,13 @@ function renderDropdown(query: string): void {
     starBtn.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      void toggleFavorite(entry.profile.id);
+      void toggleFavorite(entry.item.id);
     });
 
-    row.appendChild(main);
-    row.appendChild(starBtn);
-
+    row.append(main, starBtn);
     row.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      void selectProfile(entry.profile.id);
+      void selectProfile(entry.item.id, entry.item.name);
     });
 
     dropdownEl.appendChild(row);
@@ -192,9 +249,7 @@ function renderDropdown(query: string): void {
 function openDropdown(clearForSearch: boolean): void {
   dropdownOpen = true;
   highlightedIndex = 0;
-  if (clearForSearch) {
-    searchInput.select();
-  }
+  if (clearForSearch) searchInput.select();
   renderDropdown(clearForSearch ? '' : searchInput.value);
   dropdownEl.hidden = false;
 }
@@ -214,31 +269,40 @@ async function ensureTabCaptured(): Promise<void> {
   }
 }
 
-async function selectProfile(profileId: string): Promise<void> {
-  state = await patchState((cur) => {
-    const recent = [profileId, ...cur.recentIds.filter((id) => id !== profileId)].slice(0, 8);
-    return {
-      ...cur,
-      activeProfileId: profileId,
-      activeFiltersOverride: null,
-      recentIds: recent,
-    };
-  });
+async function selectProfile(profileId: string, displayName?: string): Promise<void> {
+  loadingProfileName = displayName ?? null;
   closeDropdown();
-  await ensureTabCaptured();
-  await sendRuntimeMessage({ type: 'APPLY_STATE' });
+  render();
+
+  const res = await sendRuntimeMessage<SelectProfileResponse>({
+    type: 'SELECT_PROFILE',
+    profileId,
+  });
+
+  loadingProfileName = null;
+  state = await loadState();
+  if (res?.status) {
+    tabStatus = res.status;
+  } else if (res?.error) {
+    if (tabStatus) tabStatus.error = res.error;
+  }
+
+  render();
+  if (res?.ok) {
+    await ensureTabCaptured();
+  }
 }
 
 async function toggleFavorite(profileId: string): Promise<void> {
-  state = await patchState((cur) => {
-    const exists = cur.favorites.includes(profileId);
-    const favorites = exists
+  state = await patchState((cur) => ({
+    ...cur,
+    favorites: cur.favorites.includes(profileId)
       ? cur.favorites.filter((id) => id !== profileId)
-      : [profileId, ...cur.favorites];
-    return { ...cur, favorites };
-  });
+      : [profileId, ...cur.favorites],
+  }));
   if (dropdownOpen) {
-    renderDropdown(searchInput.value === resolveProfileForTab(state, tabStatus?.tabUrl).profile.name ? '' : searchInput.value);
+    const activeName = tabStatus?.resolvedProfileName ?? '';
+    renderDropdown(searchInput.value === activeName ? '' : searchInput.value);
   }
 }
 
@@ -267,9 +331,7 @@ bypassBtn.addEventListener('click', async () => {
   await sendRuntimeMessage({ type: 'APPLY_STATE' });
 });
 
-searchInput.addEventListener('focus', () => {
-  openDropdown(true);
-});
+searchInput.addEventListener('focus', () => openDropdown(true));
 
 searchInput.addEventListener('input', () => {
   if (!dropdownOpen) {
@@ -293,7 +355,7 @@ searchInput.addEventListener('keydown', (e) => {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     const chosen = currentResults[highlightedIndex];
-    if (chosen) void selectProfile(chosen.profile.id);
+    if (chosen) void selectProfile(chosen.item.id, chosen.item.name);
   } else if (e.key === 'Escape') {
     e.preventDefault();
     closeDropdown();
@@ -302,9 +364,8 @@ searchInput.addEventListener('keydown', (e) => {
 });
 
 chevronBtn.addEventListener('click', () => {
-  if (dropdownOpen) {
-    closeDropdown();
-  } else {
+  if (dropdownOpen) closeDropdown();
+  else {
     searchInput.focus();
     openDropdown(true);
   }
@@ -349,7 +410,6 @@ editorBtn.addEventListener('click', () => {
   }
 });
 
-// Real-time clip indicator listener (hidden unless clipping occurs)
 ext.runtime.onMessage.addListener((message: RuntimeMessage) => {
   if (message.type === 'AUDIO_CLIP_EVENT' && message.event.clipping) {
     showClipIndicator();
@@ -362,11 +422,16 @@ subscribeStateChanges((next) => {
 });
 
 async function init(): Promise<void> {
-  state = await loadState();
-  tabStatus = (await sendRuntimeMessage<ActiveTabStatus>({ type: 'GET_STATUS' })) ?? null;
+  const [loadedState, entries, status] = await Promise.all([
+    loadState(),
+    getAutoEqIndex(),
+    sendRuntimeMessage<ActiveTabStatus>({ type: 'GET_STATUS' }),
+  ]);
+  state = loadedState;
+  indexEntries = entries;
+  tabStatus = status ?? null;
   render();
 
-  // Auto-attach audio capture when popup opens on a regular webpage while Master Power is ON
   if (state.dsp.masterEnabled && tabStatus && !tabStatus.captured) {
     await ensureTabCaptured();
   }

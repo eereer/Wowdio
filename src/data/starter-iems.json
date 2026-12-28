@@ -3,15 +3,122 @@
     "id": "flat",
     "name": "Flat",
     "type": "iem",
-    "source": "Built-in",
+    "source": "Utility",
     "preamp": 0,
+    "isUtility": true,
     "filters": []
+  },
+  {
+    "id": "vocal-clarity",
+    "name": "Vocal Clarity",
+    "type": "iem",
+    "source": "Utility",
+    "preamp": -3.4,
+    "isUtility": true,
+    "filters": [
+      {
+        "t": "HP",
+        "f": 75,
+        "g": 0,
+        "q": 0.71
+      },
+      {
+        "t": "LSC",
+        "f": 160,
+        "g": -2,
+        "q": 0.71
+      },
+      {
+        "t": "PK",
+        "f": 2400,
+        "g": 3.2,
+        "q": 1
+      },
+      {
+        "t": "PK",
+        "f": 4800,
+        "g": 1.5,
+        "q": 1.5
+      }
+    ]
+  },
+  {
+    "id": "late-night-cinema",
+    "name": "Late-Night Cinema",
+    "type": "over-ear",
+    "source": "Utility",
+    "preamp": -2.6,
+    "isUtility": true,
+    "filters": [
+      {
+        "t": "LSC",
+        "f": 70,
+        "g": -4,
+        "q": 0.71
+      },
+      {
+        "t": "PK",
+        "f": 2200,
+        "g": 2.5,
+        "q": 0.9
+      },
+      {
+        "t": "HSC",
+        "f": 9000,
+        "g": -1.5,
+        "q": 0.71
+      }
+    ],
+    "fxPreset": {
+      "nightMode": {
+        "enabled": true,
+        "strength": 0.75
+      }
+    }
+  },
+  {
+    "id": "slowed-reverb",
+    "name": "Slowed + Reverb",
+    "type": "over-ear",
+    "source": "Utility",
+    "preamp": -2.6,
+    "isUtility": true,
+    "filters": [
+      {
+        "t": "LSC",
+        "f": 105,
+        "g": 2.5,
+        "q": 0.71
+      },
+      {
+        "t": "HSC",
+        "f": 8500,
+        "g": -1.8,
+        "q": 0.71
+      }
+    ],
+    "fxPreset": {
+      "timePitch": {
+        "enabled": true,
+        "speed": 0.85,
+        "tapeLink": true,
+        "pitchSemitones": 0
+      },
+      "reverb": {
+        "enabled": true,
+        "space": "dreamy",
+        "mix": 38,
+        "decaySec": 3.4,
+        "toneHz": 4800
+      }
+    }
   },
   {
     "id": "7hz-salnotes-zero-oratory1990",
     "name": "7Hz Salnotes Zero",
     "type": "iem",
     "source": "Oratory1990",
+    "path": "oratory1990/in-ear/7Hz Salnotes Zero",
     "preamp": -2.5,
     "filters": [
       {
@@ -81,6 +188,7 @@
     "name": "Apple AirPods Pro 2",
     "type": "tws",
     "source": "Crinacle",
+    "path": "crinacle/711 in-ear/Apple AirPods Pro 2 (ANC mode)",
     "preamp": -3.3,
     "filters": [
       {
@@ -146,10 +254,81 @@
     ]
   },
   {
+    "id": "shuoer-s12-oratory1990",
+    "name": "Letshuoer S12",
+    "type": "iem",
+    "source": "Oratory1990",
+    "path": "oratory1990/in-ear/Shuoer S12",
+    "preamp": -2.5,
+    "filters": [
+      {
+        "t": "LSC",
+        "f": 105,
+        "g": 0.4,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 776,
+        "g": 2.9,
+        "q": 0.76
+      },
+      {
+        "t": "PK",
+        "f": 162,
+        "g": -2.3,
+        "q": 0.89
+      },
+      {
+        "t": "PK",
+        "f": 2097,
+        "g": -3.4,
+        "q": 0.9
+      },
+      {
+        "t": "PK",
+        "f": 3690,
+        "g": 3.8,
+        "q": 1.44
+      },
+      {
+        "t": "HSC",
+        "f": 10000,
+        "g": -3.6,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 6122,
+        "g": 1.6,
+        "q": 5.71
+      },
+      {
+        "t": "PK",
+        "f": 7230,
+        "g": -0.7,
+        "q": 6
+      },
+      {
+        "t": "PK",
+        "f": 37,
+        "g": -0.3,
+        "q": 2.35
+      },
+      {
+        "t": "PK",
+        "f": 65,
+        "g": 0.2,
+        "q": 2.13
+      }
+    ]
+  },
+  {
     "id": "moondrop-blessing-3-crinacle",
     "name": "Moondrop Blessing 3",
     "type": "iem",
     "source": "Crinacle",
+    "path": "crinacle/Bruel & Kjaer 4620 in-ear/Moondrop Blessing 3",
     "preamp": -2.2,
     "filters": [
       {
@@ -219,6 +398,7 @@
     "name": "Moondrop Chu II",
     "type": "iem",
     "source": "Crinacle",
+    "path": "crinacle/Bruel & Kjaer 4620 in-ear/Moondrop Chu 2",
     "preamp": -2.5,
     "filters": [
       {
@@ -288,6 +468,7 @@
     "name": "Samsung Galaxy Buds2 Pro",
     "type": "tws",
     "source": "Oratory1990",
+    "path": "oratory1990/in-ear/Samsung Galaxy Buds2 Pro",
     "preamp": -2.3,
     "filters": [
       {
@@ -353,10 +534,151 @@
     ]
   },
   {
+    "id": "sennheiser-hd-600-oratory1990",
+    "name": "Sennheiser HD 600",
+    "type": "over-ear",
+    "source": "Oratory1990",
+    "path": "oratory1990/over-ear/Sennheiser HD 600",
+    "preamp": -6.3,
+    "filters": [
+      {
+        "t": "LSC",
+        "f": 105,
+        "g": 6.5,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 125,
+        "g": -2.7,
+        "q": 0.55
+      },
+      {
+        "t": "PK",
+        "f": 8445,
+        "g": 3.3,
+        "q": 1.61
+      },
+      {
+        "t": "PK",
+        "f": 522,
+        "g": 0.7,
+        "q": 1.02
+      },
+      {
+        "t": "PK",
+        "f": 1298,
+        "g": -1.2,
+        "q": 2.14
+      },
+      {
+        "t": "HSC",
+        "f": 10000,
+        "g": -3.1,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 3158,
+        "g": -1.8,
+        "q": 3.67
+      },
+      {
+        "t": "PK",
+        "f": 2166,
+        "g": 0.9,
+        "q": 3.32
+      },
+      {
+        "t": "PK",
+        "f": 6639,
+        "g": 2.2,
+        "q": 5.82
+      },
+      {
+        "t": "PK",
+        "f": 5433,
+        "g": -1.2,
+        "q": 5.7
+      }
+    ]
+  },
+  {
+    "id": "sennheiser-hd-650-oratory1990",
+    "name": "Sennheiser HD 650",
+    "type": "over-ear",
+    "source": "Oratory1990",
+    "path": "oratory1990/over-ear/Sennheiser HD 650",
+    "preamp": -6.1,
+    "filters": [
+      {
+        "t": "LSC",
+        "f": 105,
+        "g": 6.4,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 8800,
+        "g": 5.1,
+        "q": 1.42
+      },
+      {
+        "t": "PK",
+        "f": 118,
+        "g": -3.1,
+        "q": 0.5
+      },
+      {
+        "t": "PK",
+        "f": 37,
+        "g": 0.7,
+        "q": 3.96
+      },
+      {
+        "t": "PK",
+        "f": 3169,
+        "g": -1.7,
+        "q": 3.89
+      },
+      {
+        "t": "HSC",
+        "f": 10000,
+        "g": -2.1,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 1227,
+        "g": -1.2,
+        "q": 2.53
+      },
+      {
+        "t": "PK",
+        "f": 2055,
+        "g": 1.2,
+        "q": 3.23
+      },
+      {
+        "t": "PK",
+        "f": 587,
+        "g": 0.4,
+        "q": 1.19
+      },
+      {
+        "t": "PK",
+        "f": 5332,
+        "g": -1.1,
+        "q": 5.75
+      }
+    ]
+  },
+  {
     "id": "sennheiser-ie-200-oratory1990",
     "name": "Sennheiser IE 200",
     "type": "iem",
     "source": "Oratory1990",
+    "path": "oratory1990/in-ear/Sennheiser IE 200",
     "preamp": -4.3,
     "filters": [
       {
@@ -422,79 +744,11 @@
     ]
   },
   {
-    "id": "shuoer-s12-oratory1990",
-    "name": "Letshuoer S12",
-    "type": "iem",
-    "source": "Oratory1990",
-    "preamp": -2.5,
-    "filters": [
-      {
-        "t": "LSC",
-        "f": 105,
-        "g": 0.4,
-        "q": 0.7
-      },
-      {
-        "t": "PK",
-        "f": 776,
-        "g": 2.9,
-        "q": 0.76
-      },
-      {
-        "t": "PK",
-        "f": 162,
-        "g": -2.3,
-        "q": 0.89
-      },
-      {
-        "t": "PK",
-        "f": 2097,
-        "g": -3.4,
-        "q": 0.9
-      },
-      {
-        "t": "PK",
-        "f": 3690,
-        "g": 3.8,
-        "q": 1.44
-      },
-      {
-        "t": "HSC",
-        "f": 10000,
-        "g": -3.6,
-        "q": 0.7
-      },
-      {
-        "t": "PK",
-        "f": 6122,
-        "g": 1.6,
-        "q": 5.71
-      },
-      {
-        "t": "PK",
-        "f": 7230,
-        "g": -0.7,
-        "q": 6
-      },
-      {
-        "t": "PK",
-        "f": 37,
-        "g": -0.3,
-        "q": 2.35
-      },
-      {
-        "t": "PK",
-        "f": 65,
-        "g": 0.2,
-        "q": 2.13
-      }
-    ]
-  },
-  {
     "id": "shure-se215-oratory1990",
     "name": "Shure SE215",
     "type": "iem",
     "source": "Oratory1990",
+    "path": "oratory1990/in-ear/Shure SE215",
     "preamp": -5.7,
     "filters": [
       {
@@ -560,10 +814,151 @@
     ]
   },
   {
+    "id": "sony-wh-1000xm4-oratory1990",
+    "name": "Sony WH-1000XM4",
+    "type": "over-ear",
+    "source": "Oratory1990",
+    "path": "oratory1990/over-ear/Sony WH-1000XM4",
+    "preamp": -6.1,
+    "filters": [
+      {
+        "t": "LSC",
+        "f": 105,
+        "g": -4.2,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 143,
+        "g": -5.2,
+        "q": 1.1
+      },
+      {
+        "t": "PK",
+        "f": 2289,
+        "g": 6.1,
+        "q": 1.57
+      },
+      {
+        "t": "PK",
+        "f": 56,
+        "g": 1.2,
+        "q": 1.19
+      },
+      {
+        "t": "PK",
+        "f": 5144,
+        "g": -3.2,
+        "q": 6
+      },
+      {
+        "t": "HSC",
+        "f": 10000,
+        "g": -1,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 407,
+        "g": 1.7,
+        "q": 3.14
+      },
+      {
+        "t": "PK",
+        "f": 6715,
+        "g": 3,
+        "q": 5.99
+      },
+      {
+        "t": "PK",
+        "f": 1007,
+        "g": 1,
+        "q": 3.41
+      },
+      {
+        "t": "PK",
+        "f": 576,
+        "g": -1.2,
+        "q": 3.55
+      }
+    ]
+  },
+  {
+    "id": "sony-wh-1000xm5-oratory1990",
+    "name": "Sony WH-1000XM5",
+    "type": "over-ear",
+    "source": "Oratory1990",
+    "path": "oratory1990/over-ear/Sony WH-1000XM5",
+    "preamp": -6.2,
+    "filters": [
+      {
+        "t": "LSC",
+        "f": 105,
+        "g": -3.2,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 2448,
+        "g": 6.9,
+        "q": 2.46
+      },
+      {
+        "t": "PK",
+        "f": 173,
+        "g": -5.6,
+        "q": 0.96
+      },
+      {
+        "t": "PK",
+        "f": 3028,
+        "g": -5.4,
+        "q": 2.03
+      },
+      {
+        "t": "PK",
+        "f": 1327,
+        "g": 3.3,
+        "q": 0.58
+      },
+      {
+        "t": "HSC",
+        "f": 10000,
+        "g": 4.9,
+        "q": 0.7
+      },
+      {
+        "t": "PK",
+        "f": 6110,
+        "g": -2.3,
+        "q": 5.81
+      },
+      {
+        "t": "PK",
+        "f": 875,
+        "g": -1.2,
+        "q": 4.07
+      },
+      {
+        "t": "PK",
+        "f": 1197,
+        "g": 1,
+        "q": 3.28
+      },
+      {
+        "t": "PK",
+        "f": 63,
+        "g": 0.4,
+        "q": 2.13
+      }
+    ]
+  },
+  {
     "id": "tangzu-wan-er-s-g-crinacle",
     "name": "Tangzu Wan'er S.G",
     "type": "iem",
     "source": "Crinacle",
+    "path": "crinacle/Bruel & Kjaer 4620 in-ear/TANGZU Wan'er S.G",
     "preamp": -2.4,
     "filters": [
       {
@@ -633,6 +1028,7 @@
     "name": "Truthear Hexa",
     "type": "iem",
     "source": "Oratory1990",
+    "path": "oratory1990/in-ear/Truthear Hexa",
     "preamp": -3.2,
     "filters": [
       {
@@ -702,6 +1098,7 @@
     "name": "Truthear x Crinacle Zero:Red",
     "type": "iem",
     "source": "Oratory1990",
+    "path": "oratory1990/in-ear/Truthear x Crinacle Zero RED",
     "preamp": -2.1,
     "filters": [
       {

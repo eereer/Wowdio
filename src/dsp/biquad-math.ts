@@ -13,7 +13,7 @@ const DEFAULT_SAMPLE_RATE = 48000;
 
 /**
  * Computes normalized RBJ Audio EQ Cookbook digital biquad coefficients matching
- * the Web Audio API BiquadFilterNode specification (W3C Web Audio spec).
+ * Web Audio API BiquadFilterNode for peaking, lowshelf, highshelf, lowpass, and highpass.
  */
 export function computeBiquadCoefficients(
   filter: Pick<EqFilter, 'type' | 'frequency' | 'gain' | 'q'>,
@@ -25,10 +25,31 @@ export function computeBiquadCoefficients(
   const w0 = (2 * Math.PI * freq) / sampleRate;
   const cosW0 = Math.cos(w0);
   const sinW0 = Math.sin(w0);
+  const alpha = sinW0 / (2 * q);
+
+  if (filter.type === 'lowpass') {
+    const b0 = (1 - cosW0) / 2;
+    const b1 = 1 - cosW0;
+    const b2 = (1 - cosW0) / 2;
+    const a0 = 1 + alpha;
+    const a1 = -2 * cosW0;
+    const a2 = 1 - alpha;
+    return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a0: 1, a1: a1 / a0, a2: a2 / a0 };
+  }
+
+  if (filter.type === 'highpass') {
+    const b0 = (1 + cosW0) / 2;
+    const b1 = -(1 + cosW0);
+    const b2 = (1 + cosW0) / 2;
+    const a0 = 1 + alpha;
+    const a1 = -2 * cosW0;
+    const a2 = 1 - alpha;
+    return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a0: 1, a1: a1 / a0, a2: a2 / a0 };
+  }
+
   const A = Math.pow(10, filter.gain / 40);
 
   if (filter.type === 'peaking') {
-    const alpha = sinW0 / (2 * q);
     const b0 = 1 + alpha * A;
     const b1 = -2 * cosW0;
     const b2 = 1 - alpha * A;
@@ -38,11 +59,7 @@ export function computeBiquadCoefficients(
     return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a0: 1, a1: a1 / a0, a2: a2 / a0 };
   }
 
-  // W3C Web Audio API uses S = 1 for BiquadFilterNode lowshelf/highshelf, while
-  // EqualizerAPO LSC/HSC uses Q directly (where alpha = sin(w0)/(2*Q) or slope formula).
-  // For shelf filters, alpha_Q = sin(w0) / (2 * Q) smoothly maps Q=0.7071 -> S=1.
   const sqrtA = Math.sqrt(A);
-  const alpha = sinW0 / (2 * q);
 
   if (filter.type === 'lowshelf') {
     const b0 = A * (A + 1 - (A - 1) * cosW0 + 2 * sqrtA * alpha);
@@ -87,9 +104,6 @@ export function evaluateBiquadMagnitudeDb(
   return 10 * Math.log10(Math.max(magSq, 1e-18));
 }
 
-/**
- * Generates logarithmically spaced frequencies between minHz and maxHz.
- */
 export function generateLogFrequencies(
   points = 256,
   minHz = 20,
@@ -105,20 +119,20 @@ export function generateLogFrequencies(
   return freqs;
 }
 
-/**
- * Computes the composite magnitude response in dB across all enabled filters
- * at each frequency in `frequencies`.
- */
+function isFilterActive(f: EqFilter): boolean {
+  if (!f.enabled) return false;
+  if (f.type === 'lowpass' || f.type === 'highpass') return true;
+  return Math.abs(f.gain) > 1e-4;
+}
+
 export function computeCompositeResponseDb(
   filters: readonly EqFilter[],
   frequencies: Float32Array | readonly number[],
   sampleRate = DEFAULT_SAMPLE_RATE
 ): Float32Array {
   const result = new Float32Array(frequencies.length);
-  const active = filters.filter((f) => f.enabled && Math.abs(f.gain) > 1e-4);
-  if (active.length === 0) {
-    return result;
-  }
+  const active = filters.filter(isFilterActive);
+  if (active.length === 0) return result;
 
   const coeffList = active.map((f) => computeBiquadCoefficients(f, sampleRate));
 
@@ -137,62 +151,46 @@ export function computeCompositeResponseDb(
 const PREAMP_GRID = generateLogFrequencies(512, 20, 20000);
 
 /**
- * Auto-Preamp: scans the composite frequency response from 20 Hz to 20 kHz,
- * finds the highest positive peak in dB, and returns an equal negative gain
- * (<= 0 dB) with a small safety margin (0.1 dB) to prevent digital clipping.
+ * Composite-Curve Auto-Preamp: scans the composite magnitude response (20 Hz - 20 kHz)
+ * across all active biquad filters, finds the highest positive peak in dB, and returns
+ * an equal negative gain (<= 0 dB) with a small headroom margin to prevent digital clipping.
  */
 export function computeAutoPreampDb(
   filters: readonly EqFilter[],
   sampleRate = DEFAULT_SAMPLE_RATE,
   headroomMarginDb = 0.1
 ): number {
-  const active = filters.filter((f) => f.enabled && Math.abs(f.gain) > 1e-4);
-  if (active.length === 0) {
-    return 0;
-  }
+  const active = filters.filter(isFilterActive);
+  if (active.length === 0) return 0;
 
-  // Evaluate both the log grid and every filter's exact center frequency so narrow high-Q peaks are never missed
-  const extraFreqs = active.map((f) => f.frequency);
-  const allFreqs = new Float32Array(PREAMP_GRID.length + extraFreqs.length);
+  const allFreqs = new Float32Array(PREAMP_GRID.length + active.length);
   allFreqs.set(PREAMP_GRID, 0);
-  for (let i = 0; i < extraFreqs.length; i++) {
-    allFreqs[PREAMP_GRID.length + i] = extraFreqs[i]!;
+  for (let i = 0; i < active.length; i++) {
+    allFreqs[PREAMP_GRID.length + i] = active[i]!.frequency;
   }
 
   const response = computeCompositeResponseDb(active, allFreqs, sampleRate);
   let maxPeakDb = 0;
   for (let i = 0; i < response.length; i++) {
     const db = response[i]!;
-    if (db > maxPeakDb) {
-      maxPeakDb = db;
-    }
+    if (db > maxPeakDb) maxPeakDb = db;
   }
 
-  if (maxPeakDb <= 0.01) {
-    return 0;
-  }
-
+  if (maxPeakDb <= 0.01) return 0;
   return -Math.round((maxPeakDb + headroomMarginDb) * 100) / 100;
 }
 
-/**
- * Converts decibels to linear amplitude gain.
- */
 export function dbToLinear(db: number): number {
   return Math.pow(10, db / 20);
 }
 
-/**
- * Converts linear amplitude to dBFS (clamped at -120 dBFS).
- */
 export function linearToDb(linear: number): number {
   if (linear <= 1e-6) return -120;
   return 20 * Math.log10(linear);
 }
 
 /**
- * Computes approximate ISO 226 equal-loudness bass & treble shelf compensation
- * when listening below 100% volume. Returns { bassBoostDb, trebleBoostDb }.
+ * ISO 226:2003 equal-loudness bass & treble shelf compensation when volume < 100%.
  */
 export function computeIso226Compensation(
   volumePercent: number,
@@ -202,24 +200,19 @@ export function computeIso226Compensation(
     return { bassBoostDb: 0, trebleBoostDb: 0 };
   }
 
-  // Normalized attenuation factor as volume drops from 100% down toward 10%
   const clampedVol = Math.max(5, Math.min(100, volumePercent));
-  const attenuationDb = -20 * Math.log10(clampedVol / 100); // 0 dB at 100%, ~20 dB at 10%
+  const attenuationDb = -20 * Math.log10(clampedVol / 100);
   const normalized = Math.min(1, attenuationDb / 24);
   const clampedStrength = Math.max(0, Math.min(1, strength));
 
-  // Per ISO 226:2003, low frequencies lose perceived loudness much faster than mids,
-  // and high frequencies lose loudness moderately at quiet playback levels.
-  const bassBoostDb = Math.round(normalized * 9.5 * clampedStrength * 100) / 100;
-  const trebleBoostDb = Math.round(normalized * 3.8 * clampedStrength * 100) / 100;
-
-  return { bassBoostDb, trebleBoostDb };
+  return {
+    bassBoostDb: Math.round(normalized * 9.5 * clampedStrength * 100) / 100,
+    trebleBoostDb: Math.round(normalized * 3.8 * clampedStrength * 100) / 100,
+  };
 }
 
 /**
- * Computes a perceived loudness matching gain offset (in dB) for A/B Bypass
- * by averaging the EQ response across the mid-band (250 Hz - 4 kHz) plus preamp,
- * so toggling A/B feels volume-matched without sudden loudness jumps.
+ * Volume-matched A/B bypass offset computed over the perceptual mid-band (250 Hz - 4 kHz).
  */
 export function computeBypassMatchGainDb(
   filters: readonly EqFilter[],
@@ -233,7 +226,5 @@ export function computeBypassMatchGainDb(
     sum += response[i]!;
   }
   const avgMidDb = sum / response.length;
-  // The processed path has effective mid-band level ~(appliedPreampDb + avgMidDb).
-  // Matching the bypass path to that level (clamped sensibly) prevents jarring A/B jumps.
   return Math.max(-18, Math.min(6, appliedPreampDb + avgMidDb));
 }

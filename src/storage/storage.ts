@@ -1,52 +1,84 @@
 import {
   DEFAULT_DSP_SETTINGS,
+  DEFAULT_GRAPHIC_GAINS,
   type DspSettings,
   type EqFilter,
+  type EqMode,
   type EqProfile,
 } from '../dsp/types';
 import { ext, storageGet, storageSet } from '../shared/browser-api';
 
+export const AUTO_BYPASS_PROFILE_ID = '__bypass__';
+
 export interface SiteRule {
   id: string;
-  /** Hostname or glob pattern e.g. "youtube.com", "*.spotify.com", "open.spotify.com" */
+  /** Hostname or glob pattern e.g. "youtube.com", "meet.google.com", "*.spotify.com" */
   pattern: string;
+  /** Profile ID or AUTO_BYPASS_PROFILE_ID ("__bypass__") */
   profileId: string;
   enabled: boolean;
 }
 
 export interface DeviceRule {
   id: string;
-  /** Substring or exact match against MediaDeviceInfo.label (e.g. "AirPods Pro", "USB DAC") */
+  /** Substring match against MediaDeviceInfo.label */
   deviceMatch: string;
   profileId: string;
   enabled: boolean;
 }
 
+export interface AbSlotSnapshot {
+  profileId: string;
+  eqMode: EqMode;
+  filtersOverride: EqFilter[] | null;
+  graphicGains: number[];
+}
+
 export interface PersistedState {
   activeProfileId: string;
-  /** Optional unsaved/live tweaked filters overriding the active profile */
+  /** Resolved snapshot of currently active profile filters so background/content scripts apply immediately */
+  activeProfileSnapshot: EqProfile | null;
   activeFiltersOverride: EqFilter[] | null;
+  activeSlot: 'A' | 'B';
+  slotA: AbSlotSnapshot;
+  slotB: AbSlotSnapshot;
   favorites: string[];
   recentIds: string[];
   customProfiles: EqProfile[];
   dsp: DspSettings;
   siteRules: SiteRule[];
+  /** Opt-in: disabled by default so no mediaDevices permission prompt triggers on install */
+  deviceAutoSwitchEnabled: boolean;
   deviceRules: DeviceRule[];
   lastOutputDeviceLabel: string;
+  showFftSpectrum: boolean;
 }
 
-const STORAGE_KEY = 'wowdio_state_v1';
+const STORAGE_KEY = 'autoeq_studio_state_v2';
+
+const DEFAULT_SLOT: AbSlotSnapshot = {
+  profileId: 'flat',
+  eqMode: 'parametric',
+  filtersOverride: null,
+  graphicGains: [...DEFAULT_GRAPHIC_GAINS],
+};
 
 export const DEFAULT_PERSISTED_STATE: PersistedState = {
   activeProfileId: 'flat',
+  activeProfileSnapshot: null,
   activeFiltersOverride: null,
+  activeSlot: 'A',
+  slotA: structuredClone(DEFAULT_SLOT),
+  slotB: structuredClone(DEFAULT_SLOT),
   favorites: [],
   recentIds: [],
   customProfiles: [],
   dsp: structuredClone(DEFAULT_DSP_SETTINGS),
   siteRules: [],
+  deviceAutoSwitchEnabled: false,
   deviceRules: [],
   lastOutputDeviceLabel: '',
+  showFftSpectrum: true,
 };
 
 function mergeDsp(raw?: Partial<DspSettings>): DspSettings {
@@ -55,11 +87,29 @@ function mergeDsp(raw?: Partial<DspSettings>): DspSettings {
   return {
     ...base,
     ...raw,
+    graphicGains:
+      Array.isArray(raw.graphicGains) && raw.graphicGains.length === 10
+        ? raw.graphicGains
+        : [...base.graphicGains],
+    timePitch: { ...base.timePitch, ...raw.timePitch },
+    reverb: { ...base.reverb, ...raw.reverb },
     crossfeed: { ...base.crossfeed, ...raw.crossfeed },
     loudness: { ...base.loudness, ...raw.loudness },
     nightMode: { ...base.nightMode, ...raw.nightMode },
     balance: { ...base.balance, ...raw.balance },
     limiter: { ...base.limiter, ...raw.limiter },
+  };
+}
+
+function mergeSlot(raw?: Partial<AbSlotSnapshot>): AbSlotSnapshot {
+  return {
+    profileId: typeof raw?.profileId === 'string' ? raw.profileId : 'flat',
+    eqMode: raw?.eqMode === 'graphic' ? 'graphic' : 'parametric',
+    filtersOverride: Array.isArray(raw?.filtersOverride) ? raw.filtersOverride : null,
+    graphicGains:
+      Array.isArray(raw?.graphicGains) && raw.graphicGains.length === 10
+        ? raw.graphicGains
+        : [...DEFAULT_GRAPHIC_GAINS],
   };
 }
 
@@ -72,17 +122,26 @@ export async function loadState(): Promise<PersistedState> {
   return {
     activeProfileId:
       typeof stored.activeProfileId === 'string' ? stored.activeProfileId : 'flat',
+    activeProfileSnapshot:
+      stored.activeProfileSnapshot && typeof stored.activeProfileSnapshot === 'object'
+        ? stored.activeProfileSnapshot
+        : null,
     activeFiltersOverride: Array.isArray(stored.activeFiltersOverride)
       ? stored.activeFiltersOverride
       : null,
+    activeSlot: stored.activeSlot === 'B' ? 'B' : 'A',
+    slotA: mergeSlot(stored.slotA),
+    slotB: mergeSlot(stored.slotB),
     favorites: Array.isArray(stored.favorites) ? stored.favorites : [],
     recentIds: Array.isArray(stored.recentIds) ? stored.recentIds : [],
     customProfiles: Array.isArray(stored.customProfiles) ? stored.customProfiles : [],
     dsp: mergeDsp(stored.dsp),
     siteRules: Array.isArray(stored.siteRules) ? stored.siteRules : [],
+    deviceAutoSwitchEnabled: Boolean(stored.deviceAutoSwitchEnabled),
     deviceRules: Array.isArray(stored.deviceRules) ? stored.deviceRules : [],
     lastOutputDeviceLabel:
       typeof stored.lastOutputDeviceLabel === 'string' ? stored.lastOutputDeviceLabel : '',
+    showFftSpectrum: stored.showFftSpectrum !== false,
   };
 }
 
@@ -114,8 +173,40 @@ export function subscribeStateChanges(callback: (state: PersistedState) => void)
 }
 
 /**
- * Matches a tab URL against per-site URL rules (supports bare domain "youtube.com",
- * subdomain match, wildcard "*.spotify.com", or path substring "youtube.com/watch").
+ * Switches between A and B compare slots, saving current state to the departing slot
+ * and restoring the target slot cleanly.
+ */
+export function switchAbSlot(state: PersistedState, targetSlot: 'A' | 'B'): PersistedState {
+  if (state.activeSlot === targetSlot) return state;
+
+  const currentSnapshot: AbSlotSnapshot = {
+    profileId: state.activeProfileId,
+    eqMode: state.dsp.eqMode,
+    filtersOverride: state.activeFiltersOverride ? structuredClone(state.activeFiltersOverride) : null,
+    graphicGains: [...state.dsp.graphicGains],
+  };
+
+  const nextSlotA = state.activeSlot === 'A' ? currentSnapshot : state.slotA;
+  const nextSlotB = state.activeSlot === 'B' ? currentSnapshot : state.slotB;
+  const incoming = targetSlot === 'A' ? nextSlotA : nextSlotB;
+
+  return {
+    ...state,
+    activeSlot: targetSlot,
+    slotA: nextSlotA,
+    slotB: nextSlotB,
+    activeProfileId: incoming.profileId,
+    activeFiltersOverride: incoming.filtersOverride ? structuredClone(incoming.filtersOverride) : null,
+    dsp: {
+      ...state.dsp,
+      eqMode: incoming.eqMode,
+      graphicGains: [...incoming.graphicGains],
+    },
+  };
+}
+
+/**
+ * Matches a tab URL against per-site URL rules (domain, subdomain, glob, or path).
  */
 export function matchSiteRule(url: string | undefined, rules: readonly SiteRule[]): SiteRule | null {
   if (!url) return null;
@@ -158,13 +249,14 @@ export function matchSiteRule(url: string | undefined, rules: readonly SiteRule[
 }
 
 /**
- * Matches an active audio output device label against user device rules.
+ * Matches an active audio output device label against user device rules (opt-in only).
  */
 export function matchDeviceRule(
   deviceLabel: string | undefined,
-  rules: readonly DeviceRule[]
+  rules: readonly DeviceRule[],
+  enabled = true
 ): DeviceRule | null {
-  if (!deviceLabel) return null;
+  if (!enabled || !deviceLabel) return null;
   const lower = deviceLabel.trim().toLowerCase();
   if (!lower) return null;
 
@@ -180,22 +272,26 @@ export function matchDeviceRule(
 }
 
 export interface ExportBundle {
-  version: 1;
+  version: 2;
+  app: 'AutoEQ Studio';
   exportedAt: string;
   customProfiles: EqProfile[];
   favorites: string[];
   siteRules: SiteRule[];
+  deviceAutoSwitchEnabled: boolean;
   deviceRules: DeviceRule[];
   dsp: DspSettings;
 }
 
 export function createExportBundle(state: PersistedState): ExportBundle {
   return {
-    version: 1,
+    version: 2,
+    app: 'AutoEQ Studio',
     exportedAt: new Date().toISOString(),
     customProfiles: state.customProfiles,
     favorites: state.favorites,
     siteRules: state.siteRules,
+    deviceAutoSwitchEnabled: state.deviceAutoSwitchEnabled,
     deviceRules: state.deviceRules,
     dsp: state.dsp,
   };
@@ -210,6 +306,9 @@ export function parseExportBundle(jsonText: string): Partial<PersistedState> {
   if (Array.isArray(parsed.customProfiles)) result.customProfiles = parsed.customProfiles;
   if (Array.isArray(parsed.favorites)) result.favorites = parsed.favorites;
   if (Array.isArray(parsed.siteRules)) result.siteRules = parsed.siteRules;
+  if (typeof parsed.deviceAutoSwitchEnabled === 'boolean') {
+    result.deviceAutoSwitchEnabled = parsed.deviceAutoSwitchEnabled;
+  }
   if (Array.isArray(parsed.deviceRules)) result.deviceRules = parsed.deviceRules;
   if (parsed.dsp && typeof parsed.dsp === 'object') result.dsp = mergeDsp(parsed.dsp);
   return result;

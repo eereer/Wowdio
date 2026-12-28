@@ -2,25 +2,26 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { dirname, resolve } from 'node:path';
 import { build, type InlineConfig } from 'vite';
 
-type Target = 'chrome' | 'firefox';
+type Target = 'chromium' | 'firefox';
 
 const ROOT = process.cwd();
 
 /**
- * Vite plugin that flattens built HTML entry paths (e.g. src/popup/popup.html -> popup.html)
- * and rewrites relative asset references so Chrome & Firefox manifests find them at dist root.
+ * Flattens built HTML entry paths (e.g. src/popup/popup.html -> popup.html)
+ * and rewrites relative asset links to ./assets/ so both manifests load cleanly.
  */
 function flattenHtmlEntries(map: Record<string, string>) {
   return {
     name: 'flatten-html-entries',
     enforce: 'post' as const,
-    generateBundle(_options: unknown, bundle: Record<string, { type: string; fileName: string; source?: string | Uint8Array }>) {
+    generateBundle(
+      _options: unknown,
+      bundle: Record<string, { type: string; fileName: string; source?: string | Uint8Array }>
+    ) {
       for (const [key, asset] of Object.entries(bundle)) {
         if (asset.type === 'asset' && map[key]) {
-          const targetName = map[key]!;
-          asset.fileName = targetName;
+          asset.fileName = map[key]!;
           if (typeof asset.source === 'string') {
-            // Rewrite "../../assets/..." to "./assets/..."
             asset.source = asset.source.replace(/(src|href)="(\.\.\/)+assets\//g, '$1="./assets/');
           }
         }
@@ -40,9 +41,9 @@ async function buildPages(target: Target, outDir: string): Promise<void> {
     'src/editor/options.html': 'options.html',
   };
 
-  if (target === 'chrome') {
-    input.offscreen = resolve(ROOT, 'src/capture/chrome-offscreen.html');
-    flattenMap['src/capture/chrome-offscreen.html'] = 'offscreen.html';
+  if (target === 'chromium') {
+    input.offscreen = resolve(ROOT, 'src/capture/offscreen.html');
+    flattenMap['src/capture/offscreen.html'] = 'offscreen.html';
   }
 
   const config: InlineConfig = {
@@ -106,30 +107,50 @@ async function buildTarget(target: Target): Promise<void> {
   }
   mkdirSync(outDir, { recursive: true });
 
-  console.log(`\nBuilding Wowdio for ${target.toUpperCase()}...`);
+  console.log(`\nBuilding AutoEQ Studio for ${target.toUpperCase()}...`);
 
-  // 1. Build HTML pages (popup, options, and offscreen for Chrome)
+  // 1. HTML pages (popup, options, and Chromium offscreen)
   await buildPages(target, outDir);
 
-  // 2. Build standalone background script
-  const bgEntry =
-    target === 'chrome'
-      ? resolve(ROOT, 'src/capture/chrome-background.ts')
-      : resolve(ROOT, 'src/capture/firefox-background.ts');
-  await buildStandaloneScript(bgEntry, outDir, 'background.js', target === 'chrome' ? 'es' : 'iife');
+  // 2. Pitch-shifter AudioWorkletProcessor (zero external imports)
+  await buildStandaloneScript(
+    resolve(ROOT, 'src/dsp/pitch-shifter-worklet.ts'),
+    outDir,
+    'pitch-shifter-worklet.js',
+    'iife'
+  );
 
-  // 3. Build Firefox content script as a single self-contained IIFE bundle
-  if (target === 'firefox') {
+  // 3. Browser-specific background & content/injection scripts
+  if (target === 'chromium') {
+    await buildStandaloneScript(
+      resolve(ROOT, 'src/capture/service_worker.ts'),
+      outDir,
+      'service_worker.js',
+      'es'
+    );
+    await buildStandaloneScript(
+      resolve(ROOT, 'src/capture/media-speed-controller.ts'),
+      outDir,
+      'media-speed-controller.js',
+      'iife'
+    );
+  } else {
+    await buildStandaloneScript(
+      resolve(ROOT, 'src/capture/firefox-background.ts'),
+      outDir,
+      'background.js',
+      'iife'
+    );
     await buildStandaloneScript(
       resolve(ROOT, 'src/capture/firefox-content.ts'),
       outDir,
-      'content.js',
+      'firefox-content.js',
       'iife'
     );
   }
 
-  // 4. Copy manifest & icons
-  const manifestSrc = resolve(ROOT, 'manifests', `${target}.manifest.json`);
+  // 4. Copy manifest & monochrome icons
+  const manifestSrc = resolve(ROOT, 'manifests', `manifest.${target}.json`);
   const manifestDest = resolve(outDir, 'manifest.json');
   mkdirSync(dirname(manifestDest), { recursive: true });
   writeFileSync(manifestDest, readFileSync(manifestSrc, 'utf8'), 'utf8');
@@ -145,15 +166,15 @@ async function buildTarget(target: Target): Promise<void> {
 
 async function main(): Promise<void> {
   const arg = (process.argv[2] ?? 'all').toLowerCase();
-  if (arg === 'chrome') {
-    await buildTarget('chrome');
+  if (arg === 'chromium' || arg === 'chrome') {
+    await buildTarget('chromium');
   } else if (arg === 'firefox') {
     await buildTarget('firefox');
   } else if (arg === 'all') {
-    await buildTarget('chrome');
+    await buildTarget('chromium');
     await buildTarget('firefox');
   } else {
-    throw new Error(`Unknown build target "${arg}". Use chrome, firefox, or all.`);
+    throw new Error(`Unknown build target "${arg}". Use chromium, firefox, or all.`);
   }
 }
 

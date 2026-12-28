@@ -3,13 +3,14 @@ import type { EqFilter } from '../dsp/types';
 
 export const MIN_FREQ = 20;
 export const MAX_FREQ = 20000;
-export const MIN_DB = -15;
-export const MAX_DB = 15;
+export const MIN_DB = -18;
+export const MAX_DB = 18;
 
 export function freqToX(freq: number, width: number, padLeft = 0, padRight = 0): number {
   const usable = width - padLeft - padRight;
   const clamped = Math.max(MIN_FREQ, Math.min(MAX_FREQ, freq));
-  const t = (Math.log10(clamped) - Math.log10(MIN_FREQ)) / (Math.log10(MAX_FREQ) - Math.log10(MIN_FREQ));
+  const t =
+    (Math.log10(clamped) - Math.log10(MIN_FREQ)) / (Math.log10(MAX_FREQ) - Math.log10(MIN_FREQ));
   return padLeft + t * usable;
 }
 
@@ -38,7 +39,7 @@ export interface MiniCurveOptions {
 }
 
 /**
- * Lightweight, non-interactive silhouette renderer for the 320px toolbar popup.
+ * Lightweight, non-interactive Canvas silhouette for the 320px Toolbar Popup.
  */
 export function drawMiniCurve(
   canvas: HTMLCanvasElement,
@@ -65,7 +66,7 @@ export function drawMiniCurve(
   const padY = 8;
   const zeroY = dbToY(0, height, padY, padY);
 
-  // Subtle 0 dB center hairline
+  // Hairline 0 dB center axis
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -77,10 +78,9 @@ export function drawMiniCurve(
   const response = computeCompositeResponseDb(filters, freqs);
 
   const strokeColor = options.active
-    ? (options.accentColor ?? '#5b9bff')
-    : 'rgba(160, 170, 185, 0.35)';
+    ? (options.accentColor ?? '#6c9ef8')
+    : 'rgba(155, 162, 175, 0.35)';
 
-  // Build curve path
   ctx.beginPath();
   for (let i = 0; i < freqs.length; i++) {
     const x = freqToX(freqs[i]!, width, padX, padX);
@@ -89,25 +89,16 @@ export function drawMiniCurve(
     else ctx.lineTo(x, y);
   }
 
-  // Soft silhouette fill anchored to 0 dB line
+  // Subtle flat-matte fill under curve
   ctx.save();
   ctx.lineTo(width - padX, zeroY);
   ctx.lineTo(padX, zeroY);
   ctx.closePath();
-  const grad = ctx.createLinearGradient(0, padY, 0, height - padY);
-  if (options.active) {
-    grad.addColorStop(0, 'rgba(91, 155, 255, 0.24)');
-    grad.addColorStop(0.5, 'rgba(91, 155, 255, 0.06)');
-    grad.addColorStop(1, 'rgba(91, 155, 255, 0.22)');
-  } else {
-    grad.addColorStop(0, 'rgba(160, 170, 185, 0.08)');
-    grad.addColorStop(1, 'rgba(160, 170, 185, 0.04)');
-  }
-  ctx.fillStyle = grad;
+  ctx.fillStyle = options.active ? 'rgba(108, 158, 248, 0.13)' : 'rgba(155, 162, 175, 0.05)';
   ctx.fill();
   ctx.restore();
 
-  // Crisp stroke
+  // Crisp stroke (zero neon glow)
   ctx.beginPath();
   for (let i = 0; i < freqs.length; i++) {
     const x = freqToX(freqs[i]!, width, padX, padX);
@@ -116,7 +107,7 @@ export function drawMiniCurve(
     else ctx.lineTo(x, y);
   }
   ctx.strokeStyle = strokeColor;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.9;
   ctx.lineJoin = 'round';
   ctx.stroke();
 

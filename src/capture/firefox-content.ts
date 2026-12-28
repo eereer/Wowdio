@@ -1,13 +1,21 @@
 import { AudioEngine } from '../dsp/audio-engine';
 import { DEFAULT_DSP_SETTINGS, type DspSettings, type EqFilter } from '../dsp/types';
 import { ext } from '../shared/browser-api';
+import { MediaSpeedController } from './media-speed-controller';
 import type { RuntimeMessage } from './messages';
 
 /**
- * Firefox audio capture adapter using MediaElementAudioSourceNode + MutationObserver.
- * Safely routes all <audio> and <video> elements on the page through a shared AudioEngine.
+ * Firefox combined content script:
+ *  - MediaSpeedController (playbackRate + preservesPitch + Shadow DOM + MutationObserver)
+ *  - AudioEngine via createMediaElementSource with click-free dry/wet bypass (never mutes playback)
+ *  - Graceful CORS/DRM guard leaving native playback untouched when protected
  */
+
 const attachedElements = new WeakSet<HTMLMediaElement>();
+const skippedElements = new WeakSet<HTMLMediaElement>();
+const observedRoots = new WeakSet<Node>();
+
+const speedController = new MediaSpeedController();
 
 let engine: AudioEngine | null = null;
 let busNode: GainNode | null = null;
@@ -16,12 +24,71 @@ let currentManualPreampDb = 0;
 let currentDsp: DspSettings = structuredClone(DEFAULT_DSP_SETTINGS);
 let spectrumEnabled = false;
 let spectrumTimer: ReturnType<typeof setInterval> | null = null;
+let reportedDrmNotice = false;
+
+function reportDrmNotice(notice: string): void {
+  if (reportedDrmNotice) return;
+  reportedDrmNotice = true;
+  try {
+    ext.runtime.sendMessage({
+      type: 'FIREFOX_DRM_NOTICE',
+      notice,
+    } satisfies RuntimeMessage);
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Checks whether attaching createMediaElementSource would fail or output silence due to
+ * EME/DRM protection (e.g., Spotify/Netflix) or cross-origin CORS restrictions on Firefox.
+ */
+function detectCorsOrDrmBlock(el: HTMLMediaElement): string | null {
+  // 1. EME / DRM encrypted playback (Netflix, Spotify Web, Disney+, Prime Video, etc.)
+  const mediaWithKeys = el as HTMLMediaElement & { mediaKeys?: unknown };
+  if (mediaWithKeys.mediaKeys) {
+    return 'DRM-protected audio on Firefox — native playback untouched.';
+  }
+
+  // Known DRM-only streaming domains where Web Audio capture silences EME tracks on Firefox
+  const host = window.location.hostname.toLowerCase();
+  if (
+    host === 'open.spotify.com' ||
+    host.endsWith('.netflix.com') ||
+    host === 'netflix.com' ||
+    host.endsWith('.disneyplus.com') ||
+    host.endsWith('.max.com')
+  ) {
+    return 'Protected streaming audio on Firefox — native playback untouched.';
+  }
+
+  // 2. Cross-origin media URL without CORS opt-in (`crossOrigin` attribute unset)
+  const src = el.currentSrc || el.src;
+  if (src && !src.startsWith('blob:') && !src.startsWith('data:') && !src.startsWith('mediasource:')) {
+    try {
+      const parsed = new URL(src, window.location.href);
+      if (parsed.origin !== window.location.origin && !el.crossOrigin) {
+        return 'Cross-origin media restricted on Firefox — native playback untouched.';
+      }
+    } catch {
+      // Ignore malformed URLs
+    }
+  }
+
+  return null;
+}
 
 function ensureEngine(): AudioEngine {
   if (!engine) {
     const ctx = new AudioContext();
     busNode = ctx.createGain();
+    const workletUrl =
+      typeof ext?.runtime?.getURL === 'function'
+        ? ext.runtime.getURL('pitch-shifter-worklet.js')
+        : undefined;
+
     engine = new AudioEngine(ctx, {
+      workletUrl,
       onClip: (event) => {
         try {
           ext.runtime.sendMessage({
@@ -29,7 +96,7 @@ function ensureEngine(): AudioEngine {
             event,
           } satisfies RuntimeMessage);
         } catch {
-          // Ignore if background/UI not listening
+          // Ignore
         }
       },
     });
@@ -41,7 +108,29 @@ function ensureEngine(): AudioEngine {
 }
 
 function attachMediaElement(el: HTMLMediaElement): void {
-  if (attachedElements.has(el)) return;
+  // Always apply speed/preservesPitch controller (works even on CORS/DRM elements)
+  speedController.applyToElement(el);
+
+  if (attachedElements.has(el) || skippedElements.has(el)) return;
+
+  // Listen for EME encryption event in case DRM attaches after element creation
+  el.addEventListener(
+    'encrypted',
+    () => {
+      if (!attachedElements.has(el)) {
+        skippedElements.add(el);
+        reportDrmNotice('DRM-protected audio on Firefox — native playback untouched.');
+      }
+    },
+    { once: true, passive: true }
+  );
+
+  const blockReason = detectCorsOrDrmBlock(el);
+  if (blockReason) {
+    skippedElements.add(el);
+    reportDrmNotice(blockReason);
+    return;
+  }
 
   try {
     const activeEngine = ensureEngine();
@@ -61,17 +150,30 @@ function attachMediaElement(el: HTMLMediaElement): void {
       void activeEngine.resume();
     }
   } catch {
-    // Some cross-origin or already-captured media elements may reject attachment; fail gracefully
+    skippedElements.add(el);
+    reportDrmNotice('Audio capture blocked on this page — native playback untouched.');
   }
 }
 
-function scanRoot(root: ParentNode): void {
+function scanTree(root: ParentNode): void {
   const mediaEls = root.querySelectorAll<HTMLMediaElement>('audio, video');
   mediaEls.forEach((el) => attachMediaElement(el));
+
+  const all = root.querySelectorAll('*');
+  all.forEach((node) => {
+    if (node.shadowRoot) {
+      observeRoot(node.shadowRoot);
+      scanTree(node.shadowRoot);
+    }
+  });
 }
 
-function observeDom(): void {
-  scanRoot(document);
+function observeRoot(root: Node): void {
+  if (observedRoots.has(root)) return;
+  observedRoots.add(root);
+
+  const target = root instanceof Document ? root.documentElement : root;
+  if (!target) return;
 
   const observer = new MutationObserver((mutations) => {
     for (const m of mutations) {
@@ -79,18 +181,17 @@ function observeDom(): void {
         if (node instanceof HTMLMediaElement) {
           attachMediaElement(node);
         } else if (node instanceof Element) {
-          scanRoot(node);
+          if (node.shadowRoot) {
+            observeRoot(node.shadowRoot);
+            scanTree(node.shadowRoot);
+          }
+          scanTree(node);
         }
       }
     }
   });
 
-  if (document.documentElement) {
-    observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-    });
-  }
+  observer.observe(target, { childList: true, subtree: true });
 }
 
 function syncSpectrumTimer(): void {
@@ -114,7 +215,6 @@ function syncSpectrumTimer(): void {
   }, 33);
 }
 
-// Resume AudioContext on first user interaction if suspended
 const unlockAudio = () => {
   if (engine) {
     void engine.resume();
@@ -125,7 +225,7 @@ window.addEventListener('keydown', unlockAudio, { passive: true });
 
 ext.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
   if (message.type === 'CONTENT_PING') {
-    scanRoot(document);
+    scanTree(document);
     sendResponse({ ok: true, hasEngine: engine !== null });
     return false;
   }
@@ -134,8 +234,10 @@ ext.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendRespons
     currentFilters = message.filters;
     currentManualPreampDb = message.manualPreampDb;
     currentDsp = message.dsp;
-    scanRoot(document);
+    speedController.update(message.speedPayload);
+    scanTree(document);
     if (engine) {
+      // Click-free dry/wet crossfade handles Master Power OFF & Bypass without ever muting playback
       engine.setEqProfile(currentFilters, currentManualPreampDb);
       engine.updateSettings(currentDsp);
       void engine.resume();
@@ -154,11 +256,12 @@ ext.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendRespons
   return false;
 });
 
-observeDom();
+speedController.start();
+observeRoot(document);
+scanTree(document);
 
-// Request current EQ & DSP state from background once injected
 try {
   ext.runtime.sendMessage({ type: 'APPLY_STATE' } satisfies RuntimeMessage);
 } catch {
-  // Background may not be ready yet
+  // Background may still be waking up
 }

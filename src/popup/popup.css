@@ -1,13 +1,15 @@
 :root {
-  --bg: #1b1d22;
-  --surface: #23262d;
-  --surface-hover: #2b2f38;
-  --border: #30343f;
-  --text: #e6e8ec;
-  --text-muted: #8f96a4;
-  --accent: #5b9bff;
-  --accent-soft: rgba(91, 155, 255, 0.16);
-  --danger: #f05454;
+  --bg: #1a1c20;
+  --surface: #22252b;
+  --surface-hover: #2a2e36;
+  --border: #31353f;
+  --text: #e5e7eb;
+  --text-muted: #8f96a3;
+  --accent: #6c9ef8;
+  --accent-soft: rgba(108, 158, 248, 0.14);
+  --danger: #e25555;
+  --warn-bg: rgba(217, 155, 67, 0.12);
+  --warn-text: #dfb36b;
   --radius: 8px;
 }
 
@@ -26,7 +28,6 @@ body {
   font-size: 12.5px;
   line-height: 1.35;
   -webkit-font-smoothing: antialiased;
-  overflow: visible;
 }
 
 .popup {
@@ -38,10 +39,16 @@ body {
 
 .popup.is-off .curve-section,
 .popup.is-off .picker-section {
-  opacity: 0.58;
+  opacity: 0.56;
 }
 
 /* 1. Header */
+.header-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .header {
   display: flex;
   align-items: center;
@@ -109,6 +116,17 @@ body {
   color: var(--accent);
 }
 
+.drm-notice {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* 2. Searchable IEM / Profile Picker */
 .picker-section {
   position: relative;
@@ -159,7 +177,6 @@ body {
   color: var(--accent);
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.02em;
 }
 
 .chevron-btn {
@@ -185,12 +202,12 @@ body {
   top: calc(100% + 4px);
   left: 0;
   right: 0;
-  max-height: 215px;
+  max-height: 220px;
   overflow-y: auto;
-  background: #20232a;
+  background: #1f2228;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
   z-index: 50;
   padding: 4px;
 }
@@ -200,7 +217,7 @@ body {
 }
 
 .dropdown::-webkit-scrollbar-thumb {
-  background: #363b47;
+  background: #353944;
   border-radius: 3px;
 }
 
@@ -219,11 +236,9 @@ body {
   gap: 6px;
   width: 100%;
   padding: 6px 8px;
-  border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--text);
-  text-align: left;
   cursor: pointer;
   font-size: 12px;
 }
@@ -252,8 +267,20 @@ body {
 }
 
 .item-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 10.5px;
   color: var(--text-muted);
+}
+
+.type-tag {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #a9b1be;
+  font-size: 9.5px;
+  font-weight: 600;
 }
 
 .star-btn {
@@ -268,7 +295,6 @@ body {
   place-items: center;
   cursor: pointer;
   font-size: 13px;
-  line-height: 1;
 }
 
 .star-btn:hover {
@@ -289,6 +315,7 @@ body {
 
 /* 3. Mini Curve Preview */
 .curve-section {
+  position: relative;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -300,6 +327,25 @@ body {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+.fx-pills {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  display: flex;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.fx-pill {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(26, 28, 32, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 4. Quick Strip */
@@ -322,7 +368,6 @@ body {
   height: 7px;
   border-radius: 50%;
   background: var(--danger);
-  box-shadow: 0 0 6px var(--danger);
   flex-shrink: 0;
 }
 
@@ -410,10 +455,8 @@ body {
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 120ms ease, border-color 120ms ease;
 }
 
 .editor-btn:hover {
   background: var(--surface-hover);
-  border-color: #414755;
 }

@@ -3,37 +3,42 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Wowdio</title>
+    <title>AutoEQ Studio</title>
     <link rel="stylesheet" href="./popup.css" />
   </head>
   <body>
     <main class="popup" id="popup-root">
       <!-- Section 1: Header -->
-      <header class="header">
-        <button
-          type="button"
-          id="power-btn"
-          class="power-btn"
-          aria-pressed="true"
-          title="Master Power"
-        >
-          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <path d="M10 3v6" />
-            <path d="M5.6 5.6a6.2 6.2 0 1 0 8.8 0" />
-          </svg>
-        </button>
+      <header class="header-wrap">
+        <div class="header">
+          <button
+            type="button"
+            id="power-btn"
+            class="power-btn"
+            aria-pressed="true"
+            title="Master Power"
+          >
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M10 3v6" />
+              <path d="M5.6 5.6a6.2 6.2 0 1 0 8.8 0" />
+            </svg>
+          </button>
 
-        <div class="tab-title" id="tab-title" title="">Loading tab…</div>
+          <div class="tab-title" id="tab-title" title="">Active Tab</div>
 
-        <button
-          type="button"
-          id="bypass-btn"
-          class="ab-btn"
-          aria-pressed="false"
-          title="Volume-matched A/B Bypass"
-        >
-          A/B
-        </button>
+          <button
+            type="button"
+            id="bypass-btn"
+            class="ab-btn"
+            aria-pressed="false"
+            title="Volume-matched A/B Bypass"
+          >
+            A/B
+          </button>
+        </div>
+
+        <!-- Slim 1-line notice rendered ONLY if Firefox CORS/DRM blocks capture -->
+        <div class="drm-notice" id="drm-notice" hidden></div>
       </header>
 
       <!-- Section 2: Searchable IEM / Profile Picker -->
@@ -50,7 +55,7 @@
             placeholder="Search IEMs & headphones…"
             autocomplete="off"
             spellcheck="false"
-            aria-label="Search IEM or headphone profile"
+            aria-label="Search AutoEQ IEM or headphone profile"
           />
           <span class="auto-badge" id="auto-badge" hidden>Auto</span>
           <button
@@ -68,9 +73,10 @@
         <div class="dropdown" id="profile-dropdown" hidden role="listbox"></div>
       </section>
 
-      <!-- Section 3: Mini Curve Preview -->
+      <!-- Section 3: Mini Curve Preview (muted FX pills shown ONLY when Speed/Pitch/Reverb active) -->
       <section class="curve-section" id="curve-section">
         <canvas id="mini-curve" class="mini-curve" width="296" height="68"></canvas>
+        <div class="fx-pills" id="fx-pills" hidden></div>
       </section>
 
       <!-- Section 4: Quick Strip -->
