@@ -1,5 +1,7 @@
 # AutoEQ Studio
 
+> **Note:** This project is **vibecoded** and **fully built by AI** (Google Antigravity / Gemini).
+
 Cross-browser (**Chromium MV3** & **Firefox MV3**) Wavelet-style audio equalizer and real-time DSP effects extension powered by the Web Audio API and a live-updatable [AutoEq](https://github.com/jaakkopasanen/AutoEq) headphone & IEM database.
 
 ## Key Capabilities
@@ -47,3 +49,11 @@ npm run build          # Emit dist/chromium/ and dist/firefox/
 3. Click **Load Temporary Add-on…**.
 4. Select `dist/firefox/manifest.json`.
    *(Note: DRM-protected or untagged cross-origin audio streams on Firefox leave native playback untouched and display a 1-line notice in the popup header.)*
+
+---
+
+## Contributors & Credits
+
+- **Antigravity (Google DeepMind / Gemini)** — AI author & contributor (architecture, DSP engine, UI, build pipeline, and tests)
+- **[@eereer](https://github.com/eereer)** — Project direction & prompting
+- Headphone & IEM measurements powered by [jaakkopasanen/AutoEq](https://github.com/jaakkopasanen/AutoEq)
